@@ -3,4 +3,18 @@ name = "rustq"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "rustq"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustq-server"
+path = "src/bin/rustq-server.rs"
+
+[[bin]]
+name = "rustq-cli"
+path = "src/bin/rustq-cli.rs"
+
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

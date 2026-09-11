@@ -1,4 +1,6 @@
 /target
+/rustq-cli
+/rustq-server
 .idea/*
 tmp/*
 docs/superpowers/*

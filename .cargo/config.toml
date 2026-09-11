@@ -1,0 +1,2 @@
+[alias]
+rqb = ["run", "--quiet", "--release", "--bin", "rustq-build"]

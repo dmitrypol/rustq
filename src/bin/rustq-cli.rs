@@ -1,0 +1,34 @@
+use rustq::{Config, PING_COMMAND, PONG_RESPONSE};
+use std::env;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::TcpStream;
+
+fn main() -> io::Result<()> {
+    let address = env::args().nth(1).unwrap_or_else(default_address);
+    run_client(&address)
+}
+
+fn default_address() -> String {
+    Config::default()
+        .address()
+        .expect("default server address is valid")
+        .to_string()
+}
+
+fn run_client(address: &str) -> io::Result<()> {
+    let mut stream = TcpStream::connect(&address)?;
+    stream.write_all(PING_COMMAND.as_bytes())?;
+    stream.flush()?;
+
+    let mut response = String::new();
+    BufReader::new(stream).read_line(&mut response)?;
+    if response.trim_end() == PONG_RESPONSE {
+        print!("{response}");
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            format!("unexpected server response: {response:?}"),
+        ))
+    }
+}
