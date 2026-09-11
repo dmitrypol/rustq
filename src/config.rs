@@ -35,3 +35,41 @@ impl Config {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+    use std::fs;
+
+    #[test]
+    fn default_config_uses_loopback_address() {
+        assert_eq!(
+            Config::default().address().unwrap().to_string(),
+            "127.0.0.1:1234"
+        );
+    }
+
+    #[test]
+    fn loads_custom_toml_values() {
+        let path = std::env::temp_dir().join(format!("rustq-config-{}.toml", std::process::id()));
+        fs::write(&path, "host = \"0.0.0.0\"\nport = 4321\n").unwrap();
+        let config = Config::load(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
+    }
+
+    #[test]
+    fn reports_file_toml_and_address_errors() {
+        assert!(Config::load("missing-config.toml").is_err());
+        let path = std::env::temp_dir().join(format!("rustq-invalid-{}.toml", std::process::id()));
+        fs::write(&path, "port = [").unwrap();
+        assert!(Config::load(&path).is_err());
+        fs::remove_file(path).unwrap();
+
+        let invalid = Config {
+            host: "[invalid".to_owned(),
+            port: 1234,
+        };
+        assert!(invalid.address().is_err());
+    }
+}

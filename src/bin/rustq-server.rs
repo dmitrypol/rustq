@@ -23,7 +23,14 @@ fn run_server(config_path: &str) -> io::Result<()> {
     println!("{STARTUP_BANNER}");
     eprintln!("rustq-server listening on {}", listener.local_addr()?);
 
-    for stream in listener.incoming() {
+    serve_connections(listener.incoming())
+}
+
+fn serve_connections<I>(streams: I) -> io::Result<()>
+where
+    I: IntoIterator<Item = io::Result<TcpStream>>,
+{
+    for stream in streams {
         match stream {
             Ok(stream) => {
                 thread::spawn(|| {
@@ -48,4 +55,35 @@ fn handle_client(mut stream: TcpStream) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::serve_connections;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+
+    #[test]
+    fn serves_requests_and_handles_accept_errors() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve_connections(vec![Ok(stream)])
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"PING\nNOPE\n").unwrap();
+        let mut reader = BufReader::new(client);
+        let mut response = String::new();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(response, "PONG\n");
+        response.clear();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(response, "ERR unknown request\n");
+        drop(reader);
+        assert!(server.join().unwrap().is_ok());
+
+        assert!(serve_connections(vec![Err(std::io::Error::other("accept failed"))]).is_ok());
+    }
 }

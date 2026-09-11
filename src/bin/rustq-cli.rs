@@ -32,3 +32,38 @@ fn run_client(address: &str) -> io::Result<()> {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{default_address, run_client};
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn uses_the_shared_default_address() {
+        assert_eq!(default_address(), "127.0.0.1:1234");
+    }
+
+    #[test]
+    fn accepts_pong_and_rejects_other_responses() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"PONG\n").unwrap();
+        });
+        run_client(&address.to_string()).unwrap();
+        server.join().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"NOPE\n").unwrap();
+        });
+        assert!(run_client(&address.to_string()).is_err());
+        server.join().unwrap();
+        assert!(run_client("127.0.0.1:1").is_err());
+    }
+}

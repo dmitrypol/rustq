@@ -1,3 +1,5 @@
+use std::fmt::{self, Display, Formatter};
+
 pub const PING_COMMAND: &str = "PING\n";
 pub const PONG_RESPONSE: &str = "PONG";
 const UNKNOWN_RESPONSE: &str = "ERR unknown request";
@@ -17,8 +19,6 @@ impl Request {
         }
     }
 }
-
-use std::fmt::{self, Display, Formatter};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Response {
@@ -50,4 +50,22 @@ pub fn respond(line: &str) -> Option<Response> {
         Request::Ping => Response::pong(),
         Request::Unknown => Response::unknown_request(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PING_COMMAND, PONG_RESPONSE, Response, respond};
+
+    #[test]
+    fn parses_ping_and_blank_lines() {
+        assert_eq!(respond(PING_COMMAND), Some(Response::Pong));
+        assert_eq!(respond("\n"), None);
+    }
+
+    #[test]
+    fn formats_each_response() {
+        assert_eq!(Response::Pong.to_string(), PONG_RESPONSE);
+        assert_eq!(Response::UnknownRequest.to_string(), "ERR unknown request");
+        assert_eq!(respond("NOPE"), Some(Response::UnknownRequest));
+    }
 }
