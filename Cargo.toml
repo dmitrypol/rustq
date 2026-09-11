@@ -16,5 +16,6 @@ name = "rustq-cli"
 path = "src/bin/rustq-cli.rs"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

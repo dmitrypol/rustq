@@ -34,6 +34,10 @@ impl Config {
             .parse()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
+
+    pub fn set_port(&mut self, port: u16) {
+        self.port = port;
+    }
 }
 
 #[cfg(test)]
@@ -56,6 +60,13 @@ mod tests {
         let config = Config::load(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
+    }
+
+    #[test]
+    fn overrides_port() {
+        let mut config = Config::default();
+        config.set_port(5678);
+        assert_eq!(config.address().unwrap().to_string(), "127.0.0.1:5678");
     }
 
     #[test]

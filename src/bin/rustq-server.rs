@@ -1,5 +1,5 @@
+use clap::Parser;
 use rustq::{Config, respond};
-use std::env;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
@@ -10,15 +10,26 @@ const STARTUP_BANNER: &str = r"  ____            ___
  |  _ <| |_| \__ \ |_| | |_| |  __/
  |_| \_\__,_|___/\__\_\__,_|\___|";
 
-fn main() -> io::Result<()> {
-    let config_path = env::args()
-        .nth(1)
-        .unwrap_or_else(|| "config.toml".to_owned());
-    run_server(&config_path)
+#[derive(Debug, Parser, PartialEq, Eq)]
+#[command(name = "rustq-server")]
+struct Args {
+    #[arg(default_value = "config.toml")]
+    config_path: String,
+
+    #[arg(long)]
+    port: Option<u16>,
 }
 
-fn run_server(config_path: &str) -> io::Result<()> {
-    let config = Config::load(&config_path)?;
+fn main() -> io::Result<()> {
+    let args = Args::parse();
+    run_server(&args.config_path, args.port)
+}
+
+fn run_server(config_path: &str, port_override: Option<u16>) -> io::Result<()> {
+    let mut config = Config::load(config_path)?;
+    if let Some(port) = port_override {
+        config.set_port(port);
+    }
     let listener = TcpListener::bind(config.address()?)?;
     println!("{STARTUP_BANNER}");
     eprintln!("rustq-server listening on {}", listener.local_addr()?);
@@ -59,7 +70,8 @@ fn handle_client(mut stream: TcpStream) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::serve_connections;
+    use super::{Args, serve_connections};
+    use clap::Parser;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::thread;
@@ -85,5 +97,66 @@ mod tests {
         assert!(server.join().unwrap().is_ok());
 
         assert!(serve_connections(vec![Err(std::io::Error::other("accept failed"))]).is_ok());
+    }
+
+    #[test]
+    fn parses_config_and_port_arguments() {
+        assert_eq!(
+            Args::try_parse_from([
+                "rustq-server".to_owned(),
+                "custom.toml".to_owned(),
+                "--port".to_owned(),
+                "4321".to_owned()
+            ])
+            .unwrap(),
+            Args {
+                config_path: "custom.toml".to_owned(),
+                port: Some(4321),
+            }
+        );
+        assert_eq!(
+            Args::try_parse_from(["rustq-server".to_owned(), "--port=4321".to_owned()]).unwrap(),
+            Args {
+                config_path: "config.toml".to_owned(),
+                port: Some(4321),
+            }
+        );
+        assert_eq!(
+            Args::try_parse_from(["rustq-server".to_owned()]).unwrap(),
+            Args {
+                config_path: "config.toml".to_owned(),
+                port: None,
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_arguments() {
+        assert!(Args::try_parse_from(["rustq-server".to_owned(), "--port".to_owned()]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "rustq-server".to_owned(),
+                "--port".to_owned(),
+                "bad".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(Args::try_parse_from(["rustq-server".to_owned(), "--unknown".to_owned()]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "rustq-server".to_owned(),
+                "one.toml".to_owned(),
+                "two.toml".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(
+            Args::try_parse_from([
+                "rustq-server".to_owned(),
+                "--port".to_owned(),
+                "65536".to_owned()
+            ])
+            .is_err()
+        );
     }
 }

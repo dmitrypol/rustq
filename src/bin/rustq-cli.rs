@@ -1,10 +1,16 @@
+use clap::Parser;
 use rustq::{Config, PING_COMMAND, PONG_RESPONSE};
-use std::env;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 
+#[derive(Debug, Parser)]
+#[command(name = "rustq-cli")]
+struct Args {
+    address: Option<String>,
+}
+
 fn main() -> io::Result<()> {
-    let address = env::args().nth(1).unwrap_or_else(default_address);
+    let address = Args::parse().address.unwrap_or_else(default_address);
     run_client(&address)
 }
 
@@ -35,7 +41,8 @@ fn run_client(address: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_address, run_client};
+    use super::{Args, default_address, run_client};
+    use clap::Parser;
     use std::io::Write;
     use std::net::TcpListener;
     use std::thread;
@@ -43,6 +50,13 @@ mod tests {
     #[test]
     fn uses_the_shared_default_address() {
         assert_eq!(default_address(), "127.0.0.1:1234");
+        assert_eq!(Args::try_parse_from(["rustq-cli"]).unwrap().address, None);
+        assert_eq!(
+            Args::try_parse_from(["rustq-cli", "127.0.0.1:4321"])
+                .unwrap()
+                .address,
+            Some("127.0.0.1:4321".to_owned())
+        );
     }
 
     #[test]
