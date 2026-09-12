@@ -69,6 +69,9 @@ struct Args {
     #[arg(long)]
     log_level: Option<LogLevel>,
 
+    #[arg(long, value_name = "PATH")]
+    log_file: Option<String>,
+
     #[arg(long, value_name = "BOOL")]
     daemonize: Option<bool>,
 
@@ -92,6 +95,7 @@ fn main() -> io::Result<()> {
         &args.config_path,
         args.port,
         args.log_level,
+        args.log_file,
         args.daemonize,
         args.pid_file,
     )
@@ -101,6 +105,7 @@ fn run_server(
     config_path: &str,
     port_override: Option<u16>,
     log_level_override: Option<LogLevel>,
+    log_file_override: Option<String>,
     daemonize_override: Option<bool>,
     pid_file_override: Option<String>,
 ) -> io::Result<()> {
@@ -116,7 +121,8 @@ fn run_server(
     }
     let _pid_file = daemonize(&config)?;
     let log_level = log_level_override.unwrap_or(config.logging().level().parse()?);
-    init_tracing(log_level, config.logging().file().as_deref())?;
+    let log_file = log_file_override.or_else(|| config.logging().file().as_ref().cloned());
+    init_tracing(log_level, log_file.as_deref())?;
     let listener = TcpListener::bind(config.address()?)?;
     if config.logging().file().is_none() {
         println!("{STARTUP_BANNER}");
@@ -255,6 +261,7 @@ mod tests {
                 log_level: Some(LogLevel::Debug),
                 daemonize: None,
                 pid_file: None,
+                log_file: None,
             }
         );
         assert_eq!(
@@ -265,6 +272,7 @@ mod tests {
                 log_level: None,
                 daemonize: None,
                 pid_file: None,
+                log_file: None,
             }
         );
         assert_eq!(
@@ -275,6 +283,7 @@ mod tests {
                 log_level: None,
                 daemonize: None,
                 pid_file: None,
+                log_file: None,
             }
         );
     }
@@ -292,6 +301,12 @@ mod tests {
     fn parses_pid_file_override() {
         let args = Args::try_parse_from(["rustq-server", "--pid-file", "override.pid"]).unwrap();
         assert_eq!(args.pid_file.as_deref(), Some("override.pid"));
+    }
+
+    #[test]
+    fn parses_log_file_override() {
+        let args = Args::try_parse_from(["rustq-server", "--log-file", "override.log"]).unwrap();
+        assert_eq!(args.log_file.as_deref(), Some("override.log"));
     }
 
     #[test]
