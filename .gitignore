@@ -5,3 +5,4 @@
 tmp/*
 docs/superpowers/*
 *.log
+*.pid

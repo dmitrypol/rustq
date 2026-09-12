@@ -1,5 +1,9 @@
 host = "127.0.0.1"
 port = 1234
+# Keep false to run in the terminal. Set true to detach and write the PID file.
+daemonize = false
+# Optional when daemonize is true; defaults to rustq-server.pid.
+# pid_file = "rustq-server.pid"
 
 [logging]
 # Log levels: trace, debug, info, warn, and error.

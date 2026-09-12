@@ -17,6 +17,7 @@ path = "src/bin/rustq-cli.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+daemonize2 = "0.7"
 getset = "0.1.7"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
