@@ -1,2 +1,9 @@
 host = "127.0.0.1"
 port = 1234
+
+[logging]
+# Log levels: trace, debug, info, warn, and error.
+level = "info"
+# Without a file, logs and the startup banner go to the terminal.
+# When set, logs go only to this file and the banner is suppressed.
+# file = "rustq.log"

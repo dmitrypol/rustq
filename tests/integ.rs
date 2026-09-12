@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +14,26 @@ fn test_config(port: u16) -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("rustq-test-{}-{unique}.toml", std::process::id()));
     fs::write(&path, format!("host = \"127.0.0.1\"\nport = {port}\n")).unwrap();
+    path
+}
+
+fn logging_config(port: u16, level: &str, file: &PathBuf) -> PathBuf {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "rustq-logging-{}-{unique}.toml",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        format!(
+            "host = \"127.0.0.1\"\nport = {port}\n[logging]\nlevel = \"{level}\"\nfile = \"{}\"\n",
+            file.display()
+        ),
+    )
+    .unwrap();
     path
 }
 
@@ -38,6 +58,11 @@ fn wait_for_server(address: &str) -> TcpStream {
 fn stop_server(mut server: std::process::Child) {
     server.kill().unwrap();
     server.wait().unwrap();
+}
+
+fn stop_server_with_output(mut server: Child) -> Output {
+    server.kill().unwrap();
+    server.wait_with_output().unwrap()
 }
 
 #[test]
@@ -139,4 +164,107 @@ fn server_exits_for_missing_config() {
 
     assert!(!server.status.success());
     assert!(!config.exists());
+}
+
+#[test]
+fn server_logs_to_terminal_by_default() {
+    let port = unused_port();
+    let config = test_config(port);
+    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let probe = wait_for_server(&format!("127.0.0.1:{port}"));
+    drop(probe);
+    let output = stop_server_with_output(server);
+    let terminal_output = String::from_utf8_lossy(&output.stdout);
+    assert!(terminal_output.contains("____"));
+    assert!(terminal_output.contains("rustq-server listening"));
+    assert!(output.stderr.is_empty());
+    fs::remove_file(config).unwrap();
+}
+
+#[test]
+fn server_logs_only_to_file_when_configured() {
+    let port = unused_port();
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let log =
+        std::env::temp_dir().join(format!("rustq-output-{}-{unique}.log", std::process::id()));
+    let config = logging_config(port, "info", &log);
+    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let probe = wait_for_server(&format!("127.0.0.1:{port}"));
+    drop(probe);
+    let output = stop_server_with_output(server);
+    let log_contents = fs::read_to_string(&log).unwrap();
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    assert!(log_contents.contains("rustq-server listening"));
+    fs::remove_file(config).unwrap();
+    fs::remove_file(log).unwrap();
+}
+
+#[test]
+fn server_log_level_filters_info_messages() {
+    let port = unused_port();
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let log =
+        std::env::temp_dir().join(format!("rustq-filter-{}-{unique}.log", std::process::id()));
+    let config = logging_config(port, "warn", &log);
+    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let probe = wait_for_server(&format!("127.0.0.1:{port}"));
+    drop(probe);
+    let _output = stop_server_with_output(server);
+    let log_contents = fs::read_to_string(&log).unwrap();
+    assert!(!log_contents.contains("rustq-server listening"));
+    fs::remove_file(config).unwrap();
+    fs::remove_file(log).unwrap();
+}
+
+#[test]
+fn command_line_log_level_overrides_config() {
+    let port = unused_port();
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let log = std::env::temp_dir().join(format!(
+        "rustq-override-{}-{unique}.log",
+        std::process::id()
+    ));
+    let config = logging_config(port, "warn", &log);
+    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
+        .args([config.to_str().unwrap(), "--log-level", "info"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let probe = wait_for_server(&format!("127.0.0.1:{port}"));
+    drop(probe);
+    let _output = stop_server_with_output(server);
+    let log_contents = fs::read_to_string(&log).unwrap();
+    assert!(log_contents.contains("rustq-server listening"));
+    fs::remove_file(config).unwrap();
+    fs::remove_file(log).unwrap();
 }

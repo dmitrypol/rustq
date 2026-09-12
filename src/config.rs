@@ -12,6 +12,14 @@ const DEFAULT_PORT: u16 = 1234;
 pub struct Config {
     host: String,
     port: u16,
+    logging: LoggingConfig,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct LoggingConfig {
+    level: String,
+    file: Option<String>,
 }
 
 impl Default for Config {
@@ -19,6 +27,16 @@ impl Default for Config {
         Self {
             host: DEFAULT_HOST.to_owned(),
             port: DEFAULT_PORT,
+            logging: LoggingConfig::default(),
+        }
+    }
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_owned(),
+            file: None,
         }
     }
 }
@@ -38,28 +56,41 @@ impl Config {
     pub fn set_port(&mut self, port: u16) {
         self.port = port;
     }
+
+    pub fn log_level(&self) -> &str {
+        &self.logging.level
+    }
+
+    pub fn log_file(&self) -> Option<&str> {
+        self.logging.file.as_deref()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, LoggingConfig};
     use std::fs;
 
     #[test]
     fn default_config_uses_loopback_address() {
-        assert_eq!(
-            Config::default().address().unwrap().to_string(),
-            "127.0.0.1:1234"
-        );
+        let config = Config::default();
+        assert_eq!(config.address().unwrap().to_string(), "127.0.0.1:1234");
+        assert_eq!(config.logging, LoggingConfig::default());
     }
 
     #[test]
     fn loads_custom_toml_values() {
         let path = std::env::temp_dir().join(format!("rustq-config-{}.toml", std::process::id()));
-        fs::write(&path, "host = \"0.0.0.0\"\nport = 4321\n").unwrap();
+        fs::write(
+            &path,
+            "host = \"0.0.0.0\"\nport = 4321\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
+        )
+        .unwrap();
         let config = Config::load(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
+        assert_eq!(config.logging.level, "debug");
+        assert_eq!(config.logging.file.as_deref(), Some("custom.log"));
     }
 
     #[test]
@@ -80,6 +111,7 @@ mod tests {
         let invalid = Config {
             host: "[invalid".to_owned(),
             port: 1234,
+            logging: LoggingConfig::default(),
         };
         assert!(invalid.address().is_err());
     }

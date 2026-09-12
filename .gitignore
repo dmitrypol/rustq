@@ -4,3 +4,4 @@
 .idea/*
 tmp/*
 docs/superpowers/*
+*.log
