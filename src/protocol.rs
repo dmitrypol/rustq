@@ -55,17 +55,19 @@ pub fn respond(line: &str) -> Option<Response> {
 #[cfg(test)]
 mod tests {
     use super::{PING_COMMAND, PONG_RESPONSE, Response, respond};
+    use rstest::rstest;
 
-    #[test]
-    fn parses_ping_and_blank_lines() {
-        assert_eq!(respond(PING_COMMAND), Some(Response::Pong));
-        assert_eq!(respond("\n"), None);
+    #[rstest]
+    #[case(PING_COMMAND, Some(Response::Pong))]
+    #[case("\n", None)]
+    #[case("NOPE", Some(Response::UnknownRequest))]
+    fn responds_to_each_request(#[case] request: &str, #[case] expected: Option<Response>) {
+        assert_eq!(respond(request), expected);
     }
 
     #[test]
     fn formats_each_response() {
         assert_eq!(Response::Pong.to_string(), PONG_RESPONSE);
         assert_eq!(Response::UnknownRequest.to_string(), "ERR unknown request");
-        assert_eq!(respond("NOPE"), Some(Response::UnknownRequest));
     }
 }

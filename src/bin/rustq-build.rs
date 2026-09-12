@@ -11,6 +11,19 @@ fn main() -> io::Result<()> {
     }
 
     let status = Command::new("cargo")
+        .args([
+            "llvm-cov",
+            "--all-targets",
+            "--html",
+            "--ignore-filename-regex",
+            r"src/bin/rustq-build\.rs",
+        ])
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("coverage generation failed"));
+    }
+
+    let status = Command::new("cargo")
         .args(["build", "--release", "--bins"])
         .status()?;
     if !status.success() {

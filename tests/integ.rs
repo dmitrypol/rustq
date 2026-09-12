@@ -1,31 +1,38 @@
+use assert_cmd::Command;
+use predicates::prelude::*;
+use rstest::{fixture, rstest};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as ProcessCommand, Output, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use tempfile::{NamedTempFile, TempDir, tempdir};
 
-fn test_config(port: u16) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path =
-        std::env::temp_dir().join(format!("rustq-test-{}-{unique}.toml", std::process::id()));
+static SERVER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[fixture]
+fn serialized_server() -> MutexGuard<'static, ()> {
+    SERVER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+#[fixture]
+fn temp_workspace() -> TempDir {
+    tempdir().unwrap()
+}
+
+fn test_config(directory: &Path, port: u16) -> PathBuf {
+    let path = directory.join("config.toml");
     fs::write(&path, format!("host = \"127.0.0.1\"\nport = {port}\n")).unwrap();
     path
 }
 
-fn logging_config(port: u16, level: &str, file: &PathBuf) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "rustq-logging-{}-{unique}.toml",
-        std::process::id()
-    ));
+fn logging_config(directory: &Path, port: u16, level: &str, file: &Path) -> PathBuf {
+    let path = directory.join("config.toml");
     fs::write(
         &path,
         format!(
@@ -55,32 +62,61 @@ fn wait_for_server(address: &str) -> TcpStream {
     panic!("server did not start at {address}");
 }
 
-fn stop_server(mut server: std::process::Child) {
-    server.kill().unwrap();
-    server.wait().unwrap();
+struct TestServer {
+    child: Option<Child>,
 }
 
-fn stop_server_with_output(mut server: Child) -> Output {
-    server.kill().unwrap();
-    server.wait_with_output().unwrap()
+impl TestServer {
+    fn new(child: Child) -> Self {
+        Self { child: Some(child) }
+    }
+
+    fn stop(mut self) -> Output {
+        let mut child = self.child.take().unwrap();
+        child.kill().unwrap();
+        child.wait_with_output().unwrap()
+    }
 }
 
-#[test]
-fn server_and_cli_exchange_messages() {
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn stop_server(server: TestServer) {
+    let _ = server.stop();
+}
+
+fn stop_server_with_output(server: TestServer) -> Output {
+    server.stop()
+}
+
+#[rstest]
+fn server_and_cli_exchange_messages(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
     let config_port = unused_port();
     let override_port = unused_port();
-    let config = test_config(config_port);
+    let config = test_config(temp_workspace.path(), config_port);
     let address = format!("127.0.0.1:{override_port}");
-    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .arg(&config)
-        .args(["--port", &override_port.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .arg(&config)
+            .args(["--port", &override_port.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
 
     let mut probe = wait_for_server(&address);
-    let cli = Command::new(env!("CARGO_BIN_EXE_rustq-cli"))
+    let cli = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-cli"))
         .arg(&address)
         .output()
         .unwrap();
@@ -93,71 +129,48 @@ fn server_and_cli_exchange_messages() {
     assert_eq!(response, "ERR unknown request\n");
 
     stop_server(server);
-    fs::remove_file(config).unwrap();
 }
 
 #[test]
 fn server_exits_for_invalid_config() {
-    let config = std::env::temp_dir().join(format!("rustq-invalid-{}.toml", std::process::id()));
-    fs::write(&config, "port = not-a-number\n").unwrap();
-    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .arg(&config)
-        .output()
-        .unwrap();
+    let config = NamedTempFile::new().unwrap();
+    fs::write(config.path(), "port = not-a-number\n").unwrap();
 
-    assert!(!server.status.success());
-    fs::remove_file(config).unwrap();
+    Command::cargo_bin("rustq-server")
+        .unwrap()
+        .arg(config.path())
+        .assert()
+        .failure();
 }
 
-#[test]
-fn server_reports_help_and_argument_errors() {
-    let help = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
+#[rstest]
+#[case("rustq-server")]
+#[case("rustq-cli")]
+fn binaries_report_help(#[case] binary: &str) {
+    Command::cargo_bin(binary)
+        .unwrap()
         .arg("--help")
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage:"));
-
-    let invalid_port = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .args(["--port", "not-a-port"])
-        .output()
-        .unwrap();
-    assert!(!invalid_port.status.success());
-
-    let unknown_option = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .arg("--unknown")
-        .output()
-        .unwrap();
-    assert!(!unknown_option.status.success());
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Usage:"));
 }
 
-#[test]
-fn cli_reports_help_and_argument_errors() {
-    let help = Command::new(env!("CARGO_BIN_EXE_rustq-cli"))
-        .arg("--help")
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage:"));
-
-    let unknown_option = Command::new(env!("CARGO_BIN_EXE_rustq-cli"))
-        .arg("--unknown")
-        .output()
-        .unwrap();
-    assert!(!unknown_option.status.success());
+#[rstest]
+#[case("rustq-server", &["--port", "not-a-port"])]
+#[case("rustq-server", &["--unknown"])]
+#[case("rustq-cli", &["--unknown"])]
+fn binaries_reject_invalid_arguments(#[case] binary: &str, #[case] arguments: &[&str]) {
+    Command::cargo_bin(binary)
+        .unwrap()
+        .args(arguments)
+        .assert()
+        .failure();
 }
 
-#[test]
-fn server_exits_for_missing_config() {
-    let config = std::env::temp_dir().join(format!(
-        "rustq-missing-{}-{}.toml",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
+#[rstest]
+fn server_exits_for_missing_config(temp_workspace: TempDir) {
+    let config = temp_workspace.path().join("missing.toml");
+    let server = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
         .arg(&config)
         .output()
         .unwrap();
@@ -166,16 +179,22 @@ fn server_exits_for_missing_config() {
     assert!(!config.exists());
 }
 
-#[test]
-fn server_logs_to_terminal_by_default() {
+#[rstest]
+fn server_logs_to_terminal_by_default(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
     let port = unused_port();
-    let config = test_config(port);
-    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .arg(&config)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let config = test_config(temp_workspace.path(), port);
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .arg(&config)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
 
     let probe = wait_for_server(&format!("127.0.0.1:{port}"));
     drop(probe);
@@ -184,25 +203,25 @@ fn server_logs_to_terminal_by_default() {
     assert!(terminal_output.contains("____"));
     assert!(terminal_output.contains("rustq-server listening"));
     assert!(output.stderr.is_empty());
-    fs::remove_file(config).unwrap();
 }
 
-#[test]
-fn server_logs_only_to_file_when_configured() {
+#[rstest]
+fn server_logs_only_to_file_when_configured(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
     let port = unused_port();
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let log =
-        std::env::temp_dir().join(format!("rustq-output-{}-{unique}.log", std::process::id()));
-    let config = logging_config(port, "info", &log);
-    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .arg(&config)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let log = temp_workspace.path().join("server.log");
+    let config = logging_config(temp_workspace.path(), port, "info", &log);
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .arg(&config)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
 
     let probe = wait_for_server(&format!("127.0.0.1:{port}"));
     drop(probe);
@@ -211,60 +230,101 @@ fn server_logs_only_to_file_when_configured() {
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
     assert!(log_contents.contains("rustq-server listening"));
-    fs::remove_file(config).unwrap();
-    fs::remove_file(log).unwrap();
 }
 
-#[test]
-fn server_log_level_filters_info_messages() {
+#[rstest]
+fn server_log_level_filters_info_messages(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
     let port = unused_port();
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let log =
-        std::env::temp_dir().join(format!("rustq-filter-{}-{unique}.log", std::process::id()));
-    let config = logging_config(port, "warn", &log);
-    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .arg(&config)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let log = temp_workspace.path().join("server.log");
+    let config = logging_config(temp_workspace.path(), port, "warn", &log);
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .arg(&config)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
 
     let probe = wait_for_server(&format!("127.0.0.1:{port}"));
     drop(probe);
     let _output = stop_server_with_output(server);
     let log_contents = fs::read_to_string(&log).unwrap();
     assert!(!log_contents.contains("rustq-server listening"));
-    fs::remove_file(config).unwrap();
-    fs::remove_file(log).unwrap();
 }
 
-#[test]
-fn command_line_log_level_overrides_config() {
+#[rstest]
+fn command_line_log_level_overrides_config(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
     let port = unused_port();
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let log = std::env::temp_dir().join(format!(
-        "rustq-override-{}-{unique}.log",
-        std::process::id()
-    ));
-    let config = logging_config(port, "warn", &log);
-    let server = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .args([config.to_str().unwrap(), "--log-level", "info"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let log = temp_workspace.path().join("server.log");
+    let config = logging_config(temp_workspace.path(), port, "warn", &log);
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .args([config.to_str().unwrap(), "--log-level", "info"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
 
     let probe = wait_for_server(&format!("127.0.0.1:{port}"));
     drop(probe);
     let _output = stop_server_with_output(server);
     let log_contents = fs::read_to_string(&log).unwrap();
     assert!(log_contents.contains("rustq-server listening"));
-    fs::remove_file(config).unwrap();
-    fs::remove_file(log).unwrap();
+}
+
+#[rstest]
+fn command_line_log_file_overrides_configured_file(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
+    let port = unused_port();
+    let configured_log = temp_workspace.path().join("configured.log");
+    let override_log = temp_workspace.path().join("override.log");
+    let config = logging_config(temp_workspace.path(), port, "info", &configured_log);
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .args([
+                config.to_str().unwrap(),
+                "--log-file",
+                override_log.to_str().unwrap(),
+                "--daemonize=false",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    let probe = wait_for_server(&format!("127.0.0.1:{port}"));
+    drop(probe);
+    let _output = stop_server_with_output(server);
+
+    assert!(
+        fs::read_to_string(&override_log)
+            .unwrap()
+            .contains("rustq-server listening")
+    );
+    assert!(!configured_log.exists());
+}
+
+#[rstest]
+fn server_rejects_invalid_command_line_log_level(temp_workspace: TempDir) {
+    let config = test_config(temp_workspace.path(), unused_port());
+    let server = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+        .args([config.to_str().unwrap(), "--log-level", "verbose"])
+        .output()
+        .unwrap();
+
+    assert!(!server.status.success());
 }

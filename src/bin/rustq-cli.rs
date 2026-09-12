@@ -43,6 +43,7 @@ fn run_client(address: &str) -> io::Result<()> {
 mod tests {
     use super::{Args, default_address, run_client};
     use clap::Parser;
+    use rstest::rstest;
     use std::io::Write;
     use std::net::TcpListener;
     use std::thread;
@@ -59,25 +60,23 @@ mod tests {
         );
     }
 
-    #[test]
-    fn accepts_pong_and_rejects_other_responses() {
+    #[rstest]
+    #[case(b"PONG\n", true)]
+    #[case(b"NOPE\n", false)]
+    fn validates_server_responses(#[case] response: &'static [u8], #[case] succeeds: bool) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.write_all(b"PONG\n").unwrap();
+            stream.write_all(response).unwrap();
         });
-        run_client(&address.to_string()).unwrap();
-        server.join().unwrap();
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.write_all(b"NOPE\n").unwrap();
-        });
-        assert!(run_client(&address.to_string()).is_err());
+        assert_eq!(run_client(&address.to_string()).is_ok(), succeeds);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn reports_connection_failure() {
         assert!(run_client("127.0.0.1:1").is_err());
     }
 }

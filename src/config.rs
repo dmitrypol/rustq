@@ -71,6 +71,7 @@ mod tests {
     use super::{Config, DEFAULT_PID_FILE, LoggingConfig};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use tempfile::NamedTempFile;
 
     #[test]
     fn default_config_uses_loopback_address() {
@@ -83,14 +84,13 @@ mod tests {
 
     #[test]
     fn loads_custom_toml_values() {
-        let path = std::env::temp_dir().join(format!("rustq-config-{}.toml", std::process::id()));
+        let file = NamedTempFile::new().unwrap();
         fs::write(
-            &path,
+            file.path(),
             "host = \"0.0.0.0\"\nport = 4321\ndaemonize = true\npid_file = \"custom.pid\"\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
         )
         .unwrap();
-        let config = Config::load(&path).unwrap();
-        fs::remove_file(path).unwrap();
+        let config = Config::load(file.path()).unwrap();
         assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
         assert!(config.daemonize());
         assert_eq!(config.pid_file(), Path::new("custom.pid"));
@@ -108,10 +108,9 @@ mod tests {
     #[test]
     fn reports_file_toml_and_address_errors() {
         assert!(Config::load("missing-config.toml").is_err());
-        let path = std::env::temp_dir().join(format!("rustq-invalid-{}.toml", std::process::id()));
-        fs::write(&path, "port = [").unwrap();
-        assert!(Config::load(&path).is_err());
-        fs::remove_file(path).unwrap();
+        let file = NamedTempFile::new().unwrap();
+        fs::write(file.path(), "port = [").unwrap();
+        assert!(Config::load(file.path()).is_err());
 
         let invalid = Config {
             host: "[invalid".to_owned(),

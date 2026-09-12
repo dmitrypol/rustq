@@ -213,12 +213,17 @@ fn handle_client(mut stream: TcpStream) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, LogLevel, PidFileGuard, serve_connections};
+    use super::{
+        Args, Config, LogLevel, PidFileGuard, daemonize, handle_client, init_tracing, run_server,
+        serve_connections,
+    };
     use clap::Parser;
+    use rstest::rstest;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::thread;
+    use tempfile::{NamedTempFile, tempdir};
 
     #[test]
     fn serves_requests_and_handles_accept_errors() {
@@ -241,6 +246,28 @@ mod tests {
         assert!(server.join().unwrap().is_ok());
 
         assert!(serve_connections(vec![Err(std::io::Error::other("accept failed"))]).is_ok());
+    }
+
+    #[test]
+    fn handles_client_requests_directly() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_client(stream)
+        });
+
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"PING\nNOPE\n").unwrap();
+        let mut reader = BufReader::new(client);
+        let mut response = String::new();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(response, "PONG\n");
+        response.clear();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(response, "ERR unknown request\n");
+        drop(reader);
+        assert!(server.join().unwrap().is_ok());
     }
 
     #[test]
@@ -288,13 +315,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parses_daemonize_override() {
-        let args = Args::try_parse_from(["rustq-server", "--daemonize=true"]).unwrap();
-        assert_eq!(args.daemonize, Some(true));
-
-        let args = Args::try_parse_from(["rustq-server", "--daemonize=false"]).unwrap();
-        assert_eq!(args.daemonize, Some(false));
+    #[rstest]
+    #[case(true)]
+    #[case(false)]
+    fn parses_daemonize_override(#[case] enabled: bool) {
+        let value = format!("--daemonize={enabled}");
+        let args = Args::try_parse_from(["rustq-server", &value]).unwrap();
+        assert_eq!(args.daemonize, Some(enabled));
     }
 
     #[test]
@@ -309,47 +336,82 @@ mod tests {
         assert_eq!(args.log_file.as_deref(), Some("override.log"));
     }
 
-    #[test]
-    fn rejects_invalid_arguments() {
-        assert!(Args::try_parse_from(["rustq-server".to_owned(), "--port".to_owned()]).is_err());
-        assert!(
-            Args::try_parse_from([
-                "rustq-server".to_owned(),
-                "--port".to_owned(),
-                "bad".to_owned()
-            ])
-            .is_err()
-        );
-        assert!(Args::try_parse_from(["rustq-server".to_owned(), "--unknown".to_owned()]).is_err());
-        assert!(
-            Args::try_parse_from([
-                "rustq-server".to_owned(),
-                "one.toml".to_owned(),
-                "two.toml".to_owned()
-            ])
-            .is_err()
-        );
-        assert!(
-            Args::try_parse_from([
-                "rustq-server".to_owned(),
-                "--port".to_owned(),
-                "65536".to_owned()
-            ])
-            .is_err()
-        );
+    #[rstest]
+    #[case(&["rustq-server", "--port"])]
+    #[case(&["rustq-server", "--port", "bad"])]
+    #[case(&["rustq-server", "--unknown"])]
+    #[case(&["rustq-server", "one.toml", "two.toml"])]
+    #[case(&["rustq-server", "--port", "65536"])]
+    fn rejects_invalid_arguments(#[case] arguments: &[&str]) {
+        assert!(Args::try_parse_from(arguments).is_err());
+    }
+
+    #[rstest]
+    #[case("trace", LogLevel::Trace)]
+    #[case("debug", LogLevel::Debug)]
+    #[case("info", LogLevel::Info)]
+    #[case("warn", LogLevel::Warn)]
+    #[case("error", LogLevel::Error)]
+    fn parses_and_formats_configured_log_levels(#[case] name: &str, #[case] expected: LogLevel) {
+        assert_eq!(name.parse::<LogLevel>().unwrap(), expected);
+        assert_eq!(expected.to_string(), name);
     }
 
     #[test]
-    fn parses_configured_log_levels() {
-        assert_eq!("info".parse::<LogLevel>().unwrap(), LogLevel::Info);
-        assert_eq!("warn".parse::<LogLevel>().unwrap(), LogLevel::Warn);
+    fn rejects_invalid_log_level() {
         assert!("verbose".parse::<LogLevel>().is_err());
-        assert_eq!(LogLevel::Debug.to_string(), "debug");
+    }
+
+    #[test]
+    fn does_not_daemonize_when_disabled() {
+        let config = Config::default();
+        assert!(daemonize(&config).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_log_file_path_that_is_not_a_file() {
+        let directory = tempdir().unwrap();
+        assert!(init_tracing(LogLevel::Info, Some(directory.path().to_str().unwrap())).is_err());
+    }
+
+    #[test]
+    fn reports_missing_config_before_starting_server() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("missing.toml");
+        assert!(run_server(path.to_str().unwrap(), None, None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_configured_log_level() {
+        let file = NamedTempFile::new().unwrap();
+        fs::write(file.path(), "[logging]\nlevel = \"verbose\"\n").unwrap();
+
+        let result = run_server(file.path().to_str().unwrap(), None, None, None, None, None);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn applies_overrides_before_rejecting_invalid_address() {
+        let file = NamedTempFile::new().unwrap();
+        fs::write(file.path(), "host = \"[invalid\"\n").unwrap();
+
+        let result = run_server(
+            file.path().to_str().unwrap(),
+            Some(4321),
+            Some(LogLevel::Info),
+            None,
+            Some(false),
+            Some("override.pid".to_owned()),
+        );
+
+        assert!(result.is_err());
     }
 
     #[test]
     fn removes_pid_file_when_guard_is_dropped() {
-        let path = std::env::temp_dir().join(format!("rustq-pid-{}.pid", std::process::id()));
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("rustq-server.pid");
         fs::write(&path, "1234\n").unwrap();
         {
             let _guard = PidFileGuard { path: path.clone() };
