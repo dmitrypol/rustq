@@ -81,10 +81,10 @@ fn run_server(
     if let Some(port) = port_override {
         config.set_port(port);
     }
-    let log_level = log_level_override.unwrap_or(config.log_level().parse()?);
-    init_tracing(log_level, config.log_file())?;
+    let log_level = log_level_override.unwrap_or(config.logging().level().parse()?);
+    init_tracing(log_level, config.logging().file().as_deref())?;
     let listener = TcpListener::bind(config.address()?)?;
-    if config.log_file().is_none() {
+    if config.logging().file().is_none() {
         println!("{STARTUP_BANNER}");
         io::stdout().flush()?;
     }

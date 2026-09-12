@@ -1,3 +1,4 @@
+use getset::{Getters, Setters};
 use serde::Deserialize;
 use std::fs;
 use std::io;
@@ -7,18 +8,22 @@ use std::path::Path;
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 1234;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Getters, Setters)]
 #[serde(default)]
 pub struct Config {
     host: String,
+    #[getset(set = "pub")]
     port: u16,
+    #[getset(get = "pub")]
     logging: LoggingConfig,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Getters, PartialEq, Eq)]
 #[serde(default)]
-struct LoggingConfig {
+pub struct LoggingConfig {
+    #[getset(get = "pub")]
     level: String,
+    #[getset(get = "pub")]
     file: Option<String>,
 }
 
@@ -52,18 +57,6 @@ impl Config {
             .parse()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
-
-    pub fn set_port(&mut self, port: u16) {
-        self.port = port;
-    }
-
-    pub fn log_level(&self) -> &str {
-        &self.logging.level
-    }
-
-    pub fn log_file(&self) -> Option<&str> {
-        self.logging.file.as_deref()
-    }
 }
 
 #[cfg(test)]
@@ -75,7 +68,7 @@ mod tests {
     fn default_config_uses_loopback_address() {
         let config = Config::default();
         assert_eq!(config.address().unwrap().to_string(), "127.0.0.1:1234");
-        assert_eq!(config.logging, LoggingConfig::default());
+        assert_eq!(*config.logging(), LoggingConfig::default());
     }
 
     #[test]
@@ -89,8 +82,8 @@ mod tests {
         let config = Config::load(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
-        assert_eq!(config.logging.level, "debug");
-        assert_eq!(config.logging.file.as_deref(), Some("custom.log"));
+        assert_eq!(config.logging().level(), "debug");
+        assert_eq!(config.logging().file().as_deref(), Some("custom.log"));
     }
 
     #[test]
