@@ -12,10 +12,13 @@ enum Request {
 
 impl Request {
     fn parse(line: &str) -> Option<Self> {
-        match line.trim() {
-            "PING" => Some(Self::Ping),
-            "" => None,
-            _ => Some(Self::Unknown),
+        let command = line.trim();
+        if command.is_empty() {
+            None
+        } else if command.eq_ignore_ascii_case("PING") {
+            Some(Self::Ping)
+        } else {
+            Some(Self::Unknown)
         }
     }
 }
@@ -59,6 +62,7 @@ mod tests {
 
     #[rstest]
     #[case(PING_COMMAND, Some(Response::Pong))]
+    #[case("ping\n", Some(Response::Pong))]
     #[case("\n", None)]
     #[case("NOPE", Some(Response::UnknownRequest))]
     fn responds_to_each_request(#[case] request: &str, #[case] expected: Option<Response>) {

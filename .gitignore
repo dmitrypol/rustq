@@ -7,3 +7,4 @@ docs/superpowers/*
 *.log
 *.pid
 *.sock
+.rustq_history

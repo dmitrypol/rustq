@@ -129,17 +129,52 @@ fn server_and_cli_exchange_messages(
     );
 
     let mut probe = wait_for_server(&address);
-    let cli = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-cli"))
+    let mut cli = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-cli"))
         .args(["--host", "127.0.0.1", "--port", &override_port.to_string()])
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
+    cli.stdin.take().unwrap().write_all(b"PING\n").unwrap();
+    let cli = cli.wait_with_output().unwrap();
     assert!(cli.status.success());
-    assert_eq!(cli.stdout, b"PONG\n");
+    assert_eq!(
+        cli.stdout,
+        format!("127.0.0.1:{override_port}> PONG\n127.0.0.1:{override_port}> ").as_bytes()
+    );
 
     probe.write_all(b"NOPE\n").unwrap();
     let mut response = String::new();
     BufReader::new(probe).read_line(&mut response).unwrap();
     assert_eq!(response, "ERR unknown request\n");
+
+    stop_server(server);
+}
+
+#[rstest]
+fn cli_executes_positional_commands(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
+    let port = unused_port();
+    let config = test_config(temp_workspace.path(), port);
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .args(["--config", config.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let _probe = wait_for_server(&format!("127.0.0.1:{port}"));
+
+    Command::cargo_bin("rustq-cli")
+        .unwrap()
+        .args(["--port", &port.to_string(), "ping", "PING"])
+        .assert()
+        .success()
+        .stdout(predicate::eq("PONG\nPONG\n"));
 
     stop_server(server);
 }
@@ -386,9 +421,21 @@ fn server_accepts_unix_socket_connections(
     Command::cargo_bin("rustq-cli")
         .unwrap()
         .args(["--unixsocket", socket.to_str().unwrap()])
+        .write_stdin("PING\n")
         .assert()
         .success()
-        .stdout("PONG\n");
+        .stdout(predicate::str::starts_with(format!(
+            "{}> ",
+            socket.display()
+        )))
+        .stdout(predicate::str::contains("PONG\n"));
+
+    Command::cargo_bin("rustq-cli")
+        .unwrap()
+        .args(["--unixsocket", socket.to_str().unwrap(), "ping"])
+        .assert()
+        .success()
+        .stdout(predicate::eq("PONG\n"));
 
     stop_server(server);
 }
