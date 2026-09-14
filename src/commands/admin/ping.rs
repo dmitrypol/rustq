@@ -9,6 +9,10 @@ impl Command for PingCommand {
         "PING"
     }
 
+    fn help(&self) -> &'static str {
+        "PING - Check whether the server is reachable"
+    }
+
     fn execute(&self, _request: &Request<'_>) -> Response {
         Response::simple("PONG")
     }
@@ -18,14 +22,16 @@ impl Command for PingCommand {
 mod tests {
     use super::{super::super::Command, COMMAND};
     use crate::protocol::{Request, Response};
+    use rstest::rstest;
 
-    #[test]
-    fn responds_to_ping_case_insensitively() {
-        for input in ["PING", "ping", "PiNg"] {
-            assert_eq!(
-                COMMAND.execute(&Request::parse(input).unwrap()),
-                Response::simple("PONG")
-            );
-        }
+    #[rstest]
+    #[case("PING")]
+    #[case("ping")]
+    #[case("PiNg")]
+    fn responds_to_ping_case_insensitively(#[case] input: &str) {
+        assert_eq!(
+            COMMAND.execute(&Request::parse(input).unwrap()),
+            Response::simple("PONG")
+        );
     }
 }

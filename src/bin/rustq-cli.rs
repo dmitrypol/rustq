@@ -68,7 +68,7 @@ fn run_commands_stream<S: ClientConnection, W: Write>(
     let mut client = Client::connect(stream)?;
     for command in commands {
         match client.execute(command) {
-            Ok(response) => output.write_all(response.as_bytes())?,
+            Ok(response) => write_response(&mut output, command, &response)?,
             Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {
                 writeln!(output, "Error: {error}")?
             }
@@ -109,7 +109,7 @@ fn run_interactive_stream<S: ClientConnection, W: Write>(
                     break Ok(());
                 }
                 match client.execute(&command) {
-                    Ok(response) => output.write_all(response.as_bytes())?,
+                    Ok(response) => write_response(&mut output, &command, &response)?,
                     Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {
                         writeln!(output, "Error: {error}")?
                     }
@@ -148,7 +148,7 @@ fn run_client_stream<S: ClientConnection, R: BufRead, W: Write>(
             continue;
         }
         let response = client.execute(&command)?;
-        output.write_all(response.as_bytes())?;
+        write_response(&mut output, &command, &response)?;
         write!(output, "{prompt}> ")?;
         output.flush()?;
         command.clear();
@@ -156,14 +156,33 @@ fn run_client_stream<S: ClientConnection, R: BufRead, W: Write>(
     Ok(())
 }
 
+fn write_response<W: Write>(output: &mut W, command: &str, response: &str) -> io::Result<()> {
+    if command.trim().eq_ignore_ascii_case("HELP") {
+        if !response.trim().is_empty() {
+            for line in response.split(" | ") {
+                writeln!(output, "{}", line.trim())?;
+            }
+        }
+    } else {
+        output.write_all(response.as_bytes())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Args, Endpoint, run_client, run_commands};
+    use super::{Args, Endpoint, run_client, run_commands, write_response};
     use clap::Parser;
     use std::io::{BufRead, BufReader, Cursor, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::thread;
+
+    fn formatted_response(command: &str, response: &str) -> Vec<u8> {
+        let mut output = Vec::new();
+        write_response(&mut output, command, response).unwrap();
+        output
+    }
 
     #[test]
     fn uses_the_shared_default_address() {
@@ -197,6 +216,35 @@ mod tests {
                 .commands,
             vec!["ping", "PING SET"]
         );
+    }
+
+    #[test]
+    fn formats_help_with_one_command_per_line() {
+        assert_eq!(
+            formatted_response(
+                "help",
+                "PING - Check whether the server is reachable | ECHO <text...> - Echo the provided text | HELP - List available commands and their usage",
+            ),
+            b"PING - Check whether the server is reachable\nECHO <text...> - Echo the provided text\nHELP - List available commands and their usage\n"
+        );
+    }
+
+    #[test]
+    fn preserves_non_help_responses() {
+        assert_eq!(formatted_response("PING", "PONG\n"), b"PONG\n");
+    }
+
+    #[test]
+    fn formats_help_case_insensitively_and_normalizes_whitespace() {
+        assert_eq!(
+            formatted_response("  HeLp  ", " PING - Check server | ECHO - Echo text "),
+            b"PING - Check server\nECHO - Echo text\n"
+        );
+    }
+
+    #[test]
+    fn formats_empty_help_without_output() {
+        assert!(formatted_response("HELP", "").is_empty());
     }
 
     #[test]

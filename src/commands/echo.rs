@@ -9,6 +9,10 @@ impl Command for EchoCommand {
         "ECHO"
     }
 
+    fn help(&self) -> &'static str {
+        "ECHO <text...> - Echo the provided text"
+    }
+
     fn execute(&self, request: &Request<'_>) -> Response {
         Response::simple(request.arguments.join(" "))
     }
@@ -18,13 +22,17 @@ impl Command for EchoCommand {
 mod tests {
     use super::{super::Command, EchoCommand};
     use crate::protocol::{Request, Response};
+    use rstest::rstest;
 
-    #[test]
-    fn echoes_all_arguments() {
-        let request = Request::parse("ECHO hello rustq").unwrap();
+    #[rstest]
+    #[case("ECHO hello rustq", "hello rustq")]
+    #[case("echo one two three", "one two three")]
+    #[case("ECHO", "")]
+    fn echoes_all_arguments(#[case] input: &str, #[case] expected: &str) {
+        let request = Request::parse(input).unwrap();
         assert_eq!(
             EchoCommand.execute(&request),
-            Response::simple("hello rustq")
+            Response::simple(expected)
         );
     }
 }

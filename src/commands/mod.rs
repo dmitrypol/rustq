@@ -2,6 +2,7 @@ use crate::protocol::{Request, Response};
 
 pub(crate) trait Command: Sync {
     fn name(&self) -> &'static str;
+    fn help(&self) -> &'static str;
     fn execute(&self, request: &Request<'_>) -> Response;
 }
 
@@ -24,20 +25,19 @@ mod tests {
     use super::{COMMANDS, dispatch};
     use crate::protocol::Request;
     use crate::protocol::Response;
+    use rstest::rstest;
 
-    #[test]
-    fn dispatches_registered_command_case_insensitively() {
+    #[rstest]
+    #[case("ping", "PONG")]
+    #[case("echo hello", "hello")]
+    #[case("PING extra", "PONG")]
+    fn dispatches_registered_commands_case_insensitively(
+        #[case] request: &str,
+        #[case] expected: &str,
+    ) {
         assert_eq!(
-            dispatch(&Request::parse("ping").unwrap()),
-            Response::simple("PONG")
-        );
-        assert_eq!(
-            dispatch(&Request::parse("echo hello").unwrap()),
-            Response::simple("hello")
-        );
-        assert_eq!(
-            dispatch(&Request::parse("PING extra").unwrap()),
-            Response::simple("PONG")
+            dispatch(&Request::parse(request).unwrap()),
+            Response::simple(expected)
         );
     }
 
@@ -57,6 +57,6 @@ mod tests {
             .map(|command| command.name())
             .collect::<Vec<_>>();
 
-        assert_eq!(names, ["PING", "ECHO"]);
+        assert_eq!(names, ["PING", "ECHO", "HELP"]);
     }
 }
