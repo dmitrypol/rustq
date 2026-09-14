@@ -4,6 +4,8 @@ use rstest::{fixture, rstest};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, Output, Stdio};
 use std::sync::{Mutex, MutexGuard};
@@ -60,6 +62,17 @@ fn wait_for_server(address: &str) -> TcpStream {
         thread::sleep(Duration::from_millis(20));
     }
     panic!("server did not start at {address}");
+}
+
+#[cfg(unix)]
+fn wait_for_unixsocket_server(path: &Path) -> UnixStream {
+    for _ in 0..50 {
+        if let Ok(stream) = UnixStream::connect(path) {
+            return stream;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("server did not start at {}", path.display());
 }
 
 struct TestServer {
@@ -327,4 +340,81 @@ fn server_rejects_invalid_command_line_log_level(temp_workspace: TempDir) {
         .unwrap();
 
     assert!(!server.status.success());
+}
+
+#[cfg(unix)]
+#[rstest]
+fn server_accepts_unix_socket_connections(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
+    let tcp_port = unused_port();
+    let socket = temp_workspace.path().join("rustq.sock");
+    let config = temp_workspace.path().join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "host = \"127.0.0.1\"\nport = {tcp_port}\nunixsocket = \"{}\"\n",
+            socket.display()
+        ),
+    )
+    .unwrap();
+
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .arg(&config)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut socket_probe = wait_for_unixsocket_server(&socket);
+    socket_probe.write_all(b"PING\n").unwrap();
+    let mut response = String::new();
+    BufReader::new(socket_probe)
+        .read_line(&mut response)
+        .unwrap();
+    assert_eq!(response, "PONG\n");
+
+    Command::cargo_bin("rustq-cli")
+        .unwrap()
+        .args(["--unixsocket", socket.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout("PONG\n");
+
+    stop_server(server);
+}
+
+#[cfg(unix)]
+#[rstest]
+fn server_unixsocket_flag_overrides_config(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
+    let tcp_port = unused_port();
+    let socket = temp_workspace.path().join("override.sock");
+    let config = test_config(temp_workspace.path(), tcp_port);
+
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .args([
+                config.to_str().unwrap(),
+                "--unixsocket",
+                socket.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut connection = wait_for_unixsocket_server(&socket);
+    connection.write_all(b"PING\n").unwrap();
+    let mut response = String::new();
+    BufReader::new(connection).read_line(&mut response).unwrap();
+    assert_eq!(response, "PONG\n");
+
+    stop_server(server);
 }

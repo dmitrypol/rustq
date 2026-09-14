@@ -1,5 +1,7 @@
 host = "127.0.0.1"
 port = 1234
+# Optional Redis/Valkey-style Unix domain socket. TCP remains enabled.
+# unixsocket = "/tmp/rustq.sock"
 # Keep false to run in the terminal. Set true to detach and write the PID file.
 daemonize = false
 # Optional when daemonize is true; defaults to rustq-server.pid.

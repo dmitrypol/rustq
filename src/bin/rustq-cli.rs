@@ -1,17 +1,26 @@
 use clap::Parser;
 use rustq::{Config, PING_COMMAND, PONG_RESPONSE};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
 #[command(name = "rustq-cli")]
 struct Args {
     address: Option<String>,
+
+    #[arg(long, value_name = "PATH")]
+    unixsocket: Option<PathBuf>,
 }
 
 fn main() -> io::Result<()> {
-    let address = Args::parse().address.unwrap_or_else(default_address);
-    run_client(&address)
+    let args = Args::parse();
+    match args.unixsocket {
+        Some(path) => run_unix_client(&path),
+        None => run_client(&args.address.unwrap_or_else(default_address)),
+    }
 }
 
 fn default_address() -> String {
@@ -22,7 +31,23 @@ fn default_address() -> String {
 }
 
 fn run_client(address: &str) -> io::Result<()> {
-    let mut stream = TcpStream::connect(&address)?;
+    run_client_stream(TcpStream::connect(address)?)
+}
+
+#[cfg(unix)]
+fn run_unix_client(path: &std::path::Path) -> io::Result<()> {
+    run_client_stream(UnixStream::connect(path)?)
+}
+
+#[cfg(not(unix))]
+fn run_unix_client(_path: &std::path::Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Unix sockets are not supported on this platform",
+    ))
+}
+
+fn run_client_stream<S: Read + Write>(mut stream: S) -> io::Result<()> {
     stream.write_all(PING_COMMAND.as_bytes())?;
     stream.flush()?;
 
@@ -41,11 +66,14 @@ fn run_client(address: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::run_unix_client;
     use super::{Args, default_address, run_client};
     use clap::Parser;
     use rstest::rstest;
     use std::io::Write;
     use std::net::TcpListener;
+    use std::path::PathBuf;
     use std::thread;
 
     #[test]
@@ -57,6 +85,12 @@ mod tests {
                 .unwrap()
                 .address,
             Some("127.0.0.1:4321".to_owned())
+        );
+        assert_eq!(
+            Args::try_parse_from(["rustq-cli", "--unixsocket", "/tmp/rustq.sock"])
+                .unwrap()
+                .unixsocket,
+            Some(PathBuf::from("/tmp/rustq.sock"))
         );
     }
 
@@ -78,5 +112,12 @@ mod tests {
     #[test]
     fn reports_connection_failure() {
         assert!(run_client("127.0.0.1:1").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_unix_socket_connection_failure() {
+        let path = std::env::temp_dir().join(format!("rustq-missing-{}.sock", std::process::id()));
+        assert!(run_unix_client(&path).is_err());
     }
 }

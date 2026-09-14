@@ -6,3 +6,4 @@ tmp/*
 docs/superpowers/*
 *.log
 *.pid
+*.sock

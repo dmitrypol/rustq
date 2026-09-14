@@ -34,6 +34,8 @@ pub struct Config {
     #[getset(set = "pub")]
     port: u16,
     #[getset(get = "pub", set = "pub")]
+    unixsocket: Option<PathBuf>,
+    #[getset(get = "pub", set = "pub")]
     daemonize: bool,
     #[getset(get = "pub", set = "pub")]
     pid_file: PathBuf,
@@ -46,6 +48,7 @@ impl Default for Config {
         Self {
             host: DEFAULT_HOST.to_owned(),
             port: DEFAULT_PORT,
+            unixsocket: None,
             daemonize: false,
             pid_file: PathBuf::from(DEFAULT_PID_FILE),
             logging: LoggingConfig::default(),
@@ -78,6 +81,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.address().unwrap().to_string(), "127.0.0.1:1234");
         assert!(!config.daemonize());
+        assert!(config.unixsocket().is_none());
         assert_eq!(config.pid_file(), Path::new("rustq-server.pid"));
         assert_eq!(*config.logging(), LoggingConfig::default());
     }
@@ -87,12 +91,16 @@ mod tests {
         let file = NamedTempFile::new().unwrap();
         fs::write(
             file.path(),
-            "host = \"0.0.0.0\"\nport = 4321\ndaemonize = true\npid_file = \"custom.pid\"\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
+            "host = \"0.0.0.0\"\nport = 4321\nunixsocket = \"/tmp/rustq.sock\"\ndaemonize = true\npid_file = \"custom.pid\"\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
         )
         .unwrap();
         let config = Config::load(file.path()).unwrap();
         assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
         assert!(config.daemonize());
+        assert_eq!(
+            config.unixsocket().as_deref(),
+            Some(Path::new("/tmp/rustq.sock"))
+        );
         assert_eq!(config.pid_file(), Path::new("custom.pid"));
         assert_eq!(config.logging().level(), "debug");
         assert_eq!(config.logging().file().as_deref(), Some("custom.log"));
@@ -115,6 +123,7 @@ mod tests {
         let invalid = Config {
             host: "[invalid".to_owned(),
             port: 1234,
+            unixsocket: None,
             daemonize: false,
             pid_file: PathBuf::from(DEFAULT_PID_FILE),
             logging: LoggingConfig::default(),

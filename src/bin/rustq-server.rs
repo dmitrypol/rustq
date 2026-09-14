@@ -4,8 +4,10 @@ use daemonize2::Daemonize;
 use rustq::{Config, respond};
 use std::fmt::{self, Display, Formatter};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::thread;
@@ -77,6 +79,9 @@ struct Args {
 
     #[arg(long, value_name = "PATH")]
     pid_file: Option<String>,
+
+    #[arg(long, value_name = "PATH")]
+    unixsocket: Option<PathBuf>,
 }
 
 struct PidFileGuard {
@@ -98,6 +103,7 @@ fn main() -> io::Result<()> {
         args.log_file,
         args.daemonize,
         args.pid_file,
+        args.unixsocket,
     )
 }
 
@@ -108,6 +114,7 @@ fn run_server(
     log_file_override: Option<String>,
     daemonize_override: Option<bool>,
     pid_file_override: Option<String>,
+    unixsocket_override: Option<PathBuf>,
 ) -> io::Result<()> {
     let mut config = Config::load(config_path)?;
     if let Some(port) = port_override {
@@ -119,18 +126,46 @@ fn run_server(
     if let Some(pid_file) = pid_file_override {
         config.set_pid_file(pid_file.into());
     }
+    if let Some(unixsocket) = unixsocket_override {
+        config.set_unixsocket(Some(unixsocket));
+    }
     let _pid_file = daemonize(&config)?;
     let log_level = log_level_override.unwrap_or(config.logging().level().parse()?);
     let log_file = log_file_override.or_else(|| config.logging().file().as_ref().cloned());
     init_tracing(log_level, log_file.as_deref())?;
     let listener = TcpListener::bind(config.address()?)?;
+    #[cfg(unix)]
+    let _unixsocket = config
+        .unixsocket()
+        .as_ref()
+        .map(|path| bind_unixsocket(path))
+        .transpose()?;
     if config.logging().file().is_none() {
         println!("{STARTUP_BANNER}");
         io::stdout().flush()?;
     }
     info!(address = %listener.local_addr()?, "rustq-server listening");
 
+    #[cfg(unix)]
+    if let Some(unix_listener) = _unixsocket {
+        thread::spawn(move || {
+            if let Err(error) = serve_connections(unix_listener.incoming()) {
+                error!(%error, "unix socket listener failed");
+            }
+        });
+    }
+
     serve_connections(listener.incoming())
+}
+
+#[cfg(unix)]
+fn bind_unixsocket(path: &PathBuf) -> io::Result<UnixListener> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    UnixListener::bind(path)
 }
 
 fn daemonize(config: &Config) -> io::Result<Option<PidFileGuard>> {
@@ -180,9 +215,27 @@ fn init_tracing(level: LogLevel, file_path: Option<&str>) -> io::Result<()> {
     }
 }
 
-fn serve_connections<I>(streams: I) -> io::Result<()>
+trait ClientStream: Read + Write + Send + Sized + 'static {
+    fn try_clone(&self) -> io::Result<Self>;
+}
+
+impl ClientStream for TcpStream {
+    fn try_clone(&self) -> io::Result<Self> {
+        TcpStream::try_clone(self)
+    }
+}
+
+#[cfg(unix)]
+impl ClientStream for UnixStream {
+    fn try_clone(&self) -> io::Result<Self> {
+        UnixStream::try_clone(self)
+    }
+}
+
+fn serve_connections<I, S>(streams: I) -> io::Result<()>
 where
-    I: IntoIterator<Item = io::Result<TcpStream>>,
+    I: IntoIterator<Item = io::Result<S>>,
+    S: ClientStream,
 {
     for stream in streams {
         match stream {
@@ -199,7 +252,7 @@ where
     Ok(())
 }
 
-fn handle_client(mut stream: TcpStream) -> io::Result<()> {
+fn handle_client<S: ClientStream>(mut stream: S) -> io::Result<()> {
     let reader_stream = stream.try_clone()?;
     let reader = BufReader::new(reader_stream);
     for line in reader.lines() {
@@ -220,8 +273,9 @@ mod tests {
     use clap::Parser;
     use rstest::rstest;
     use std::fs;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{self, BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::path::PathBuf;
     use std::thread;
     use tempfile::{NamedTempFile, tempdir};
 
@@ -245,7 +299,8 @@ mod tests {
         drop(reader);
         assert!(server.join().unwrap().is_ok());
 
-        assert!(serve_connections(vec![Err(std::io::Error::other("accept failed"))]).is_ok());
+        let errors: Vec<io::Result<TcpStream>> = vec![Err(io::Error::other("accept failed"))];
+        assert!(serve_connections(errors).is_ok());
     }
 
     #[test]
@@ -289,8 +344,12 @@ mod tests {
                 daemonize: None,
                 pid_file: None,
                 log_file: None,
+                unixsocket: None,
             }
         );
+        let args =
+            Args::try_parse_from(["rustq-server", "--unixsocket", "/tmp/rustq.sock"]).unwrap();
+        assert_eq!(args.unixsocket, Some(PathBuf::from("/tmp/rustq.sock")));
         assert_eq!(
             Args::try_parse_from(["rustq-server".to_owned(), "--port=4321".to_owned()]).unwrap(),
             Args {
@@ -300,6 +359,7 @@ mod tests {
                 daemonize: None,
                 pid_file: None,
                 log_file: None,
+                unixsocket: None,
             }
         );
         assert_eq!(
@@ -311,6 +371,7 @@ mod tests {
                 daemonize: None,
                 pid_file: None,
                 log_file: None,
+                unixsocket: None,
             }
         );
     }
@@ -378,7 +439,7 @@ mod tests {
     fn reports_missing_config_before_starting_server() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("missing.toml");
-        assert!(run_server(path.to_str().unwrap(), None, None, None, None, None).is_err());
+        assert!(run_server(path.to_str().unwrap(), None, None, None, None, None, None).is_err());
     }
 
     #[test]
@@ -386,7 +447,15 @@ mod tests {
         let file = NamedTempFile::new().unwrap();
         fs::write(file.path(), "[logging]\nlevel = \"verbose\"\n").unwrap();
 
-        let result = run_server(file.path().to_str().unwrap(), None, None, None, None, None);
+        let result = run_server(
+            file.path().to_str().unwrap(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
 
         assert!(result.is_err());
     }
@@ -403,6 +472,7 @@ mod tests {
             None,
             Some(false),
             Some("override.pid".to_owned()),
+            None,
         );
 
         assert!(result.is_err());
@@ -418,5 +488,18 @@ mod tests {
             assert!(path.exists());
         }
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removes_stale_unix_socket_before_binding() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("rustq.sock");
+        fs::write(&path, "stale socket").unwrap();
+
+        let listener = super::bind_unixsocket(&path).unwrap();
+
+        assert!(path.exists());
+        drop(listener);
     }
 }
