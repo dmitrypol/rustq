@@ -120,7 +120,7 @@ fn server_and_cli_exchange_messages(
     let address = format!("127.0.0.1:{override_port}");
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-            .arg(&config)
+            .args(["--config", config.to_str().unwrap()])
             .args(["--port", &override_port.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -130,7 +130,7 @@ fn server_and_cli_exchange_messages(
 
     let mut probe = wait_for_server(&address);
     let cli = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-cli"))
-        .arg(&address)
+        .args(["--host", "127.0.0.1", "--port", &override_port.to_string()])
         .output()
         .unwrap();
     assert!(cli.status.success());
@@ -151,7 +151,7 @@ fn server_exits_for_invalid_config() {
 
     Command::cargo_bin("rustq-server")
         .unwrap()
-        .arg(config.path())
+        .args(["--config", config.path().to_str().unwrap()])
         .assert()
         .failure();
 }
@@ -184,7 +184,7 @@ fn binaries_reject_invalid_arguments(#[case] binary: &str, #[case] arguments: &[
 fn server_exits_for_missing_config(temp_workspace: TempDir) {
     let config = temp_workspace.path().join("missing.toml");
     let server = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .arg(&config)
+        .args(["--config", config.to_str().unwrap()])
         .output()
         .unwrap();
 
@@ -202,7 +202,7 @@ fn server_logs_to_terminal_by_default(
     let config = test_config(temp_workspace.path(), port);
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-            .arg(&config)
+            .args(["--config", config.to_str().unwrap()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -229,7 +229,7 @@ fn server_logs_only_to_file_when_configured(
     let config = logging_config(temp_workspace.path(), port, "info", &log);
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-            .arg(&config)
+            .args(["--config", config.to_str().unwrap()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -256,7 +256,7 @@ fn server_log_level_filters_info_messages(
     let config = logging_config(temp_workspace.path(), port, "warn", &log);
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-            .arg(&config)
+            .args(["--config", config.to_str().unwrap()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -281,7 +281,7 @@ fn command_line_log_level_overrides_config(
     let config = logging_config(temp_workspace.path(), port, "warn", &log);
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-            .args([config.to_str().unwrap(), "--log-level", "info"])
+            .args(["--config", config.to_str().unwrap(), "--log-level", "info"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -308,6 +308,7 @@ fn command_line_log_file_overrides_configured_file(
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
             .args([
+                "--config",
                 config.to_str().unwrap(),
                 "--log-file",
                 override_log.to_str().unwrap(),
@@ -335,7 +336,12 @@ fn command_line_log_file_overrides_configured_file(
 fn server_rejects_invalid_command_line_log_level(temp_workspace: TempDir) {
     let config = test_config(temp_workspace.path(), unused_port());
     let server = ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-        .args([config.to_str().unwrap(), "--log-level", "verbose"])
+        .args([
+            "--config",
+            config.to_str().unwrap(),
+            "--log-level",
+            "verbose",
+        ])
         .output()
         .unwrap();
 
@@ -363,7 +369,7 @@ fn server_accepts_unix_socket_connections(
 
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
-            .arg(&config)
+            .args(["--config", config.to_str().unwrap()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -401,6 +407,7 @@ fn server_unixsocket_flag_overrides_config(
     let server = TestServer::new(
         ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
             .args([
+                "--config",
                 config.to_str().unwrap(),
                 "--unixsocket",
                 socket.to_str().unwrap(),

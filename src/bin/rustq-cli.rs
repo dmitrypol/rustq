@@ -1,5 +1,5 @@
 use clap::Parser;
-use rustq::{Config, PING_COMMAND, PONG_RESPONSE};
+use rustq::{PING_COMMAND, PONG_RESPONSE};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 #[cfg(unix)]
@@ -9,9 +9,13 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(name = "rustq-cli")]
 struct Args {
-    address: Option<String>,
+    #[arg(short = 'H', long, default_value = "127.0.0.1")]
+    host: String,
 
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'p', long, default_value_t = 1234)]
+    port: u16,
+
+    #[arg(short = 'u', long, value_name = "PATH")]
     unixsocket: Option<PathBuf>,
 }
 
@@ -19,15 +23,8 @@ fn main() -> io::Result<()> {
     let args = Args::parse();
     match args.unixsocket {
         Some(path) => run_unix_client(&path),
-        None => run_client(&args.address.unwrap_or_else(default_address)),
+        None => run_client(&format!("{}:{}", args.host, args.port)),
     }
-}
-
-fn default_address() -> String {
-    Config::default()
-        .address()
-        .expect("default server address is valid")
-        .to_string()
 }
 
 fn run_client(address: &str) -> io::Result<()> {
@@ -68,7 +65,7 @@ fn run_client_stream<S: Read + Write>(mut stream: S) -> io::Result<()> {
 mod tests {
     #[cfg(unix)]
     use super::run_unix_client;
-    use super::{Args, default_address, run_client};
+    use super::{Args, run_client};
     use clap::Parser;
     use rstest::rstest;
     use std::io::Write;
@@ -78,13 +75,20 @@ mod tests {
 
     #[test]
     fn uses_the_shared_default_address() {
-        assert_eq!(default_address(), "127.0.0.1:1234");
-        assert_eq!(Args::try_parse_from(["rustq-cli"]).unwrap().address, None);
+        let defaults = Args::try_parse_from(["rustq-cli"]).unwrap();
+        assert_eq!(defaults.host, "127.0.0.1");
+        assert_eq!(defaults.port, 1234);
         assert_eq!(
-            Args::try_parse_from(["rustq-cli", "127.0.0.1:4321"])
+            Args::try_parse_from(["rustq-cli", "--host", "127.0.0.1", "--port", "4321"])
                 .unwrap()
-                .address,
-            Some("127.0.0.1:4321".to_owned())
+                .host,
+            "127.0.0.1"
+        );
+        assert_eq!(
+            Args::try_parse_from(["rustq-cli", "--port", "4321"])
+                .unwrap()
+                .port,
+            4321
         );
         assert_eq!(
             Args::try_parse_from(["rustq-cli", "--unixsocket", "/tmp/rustq.sock"])

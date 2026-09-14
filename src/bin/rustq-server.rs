@@ -62,25 +62,25 @@ impl FromStr for LogLevel {
 #[derive(Debug, Parser, PartialEq, Eq)]
 #[command(name = "rustq-server")]
 struct Args {
-    #[arg(default_value = "config.toml")]
+    #[arg(short = 'c', long = "config", default_value = "config.toml")]
     config_path: String,
 
-    #[arg(long)]
+    #[arg(short = 'p', long)]
     port: Option<u16>,
 
-    #[arg(long)]
+    #[arg(short = 'l', long)]
     log_level: Option<LogLevel>,
 
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'f', long, value_name = "PATH")]
     log_file: Option<String>,
 
-    #[arg(long, value_name = "BOOL")]
+    #[arg(short = 'd', long, value_name = "BOOL")]
     daemonize: Option<bool>,
 
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'P', long, value_name = "PATH")]
     pid_file: Option<String>,
 
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'u', long, value_name = "PATH")]
     unixsocket: Option<PathBuf>,
 }
 
@@ -330,10 +330,11 @@ mod tests {
         assert_eq!(
             Args::try_parse_from([
                 "rustq-server".to_owned(),
+                "-c".to_owned(),
                 "custom.toml".to_owned(),
-                "--port".to_owned(),
+                "-p".to_owned(),
                 "4321".to_owned(),
-                "--log-level".to_owned(),
+                "-l".to_owned(),
                 "debug".to_owned()
             ])
             .unwrap(),
@@ -347,11 +348,10 @@ mod tests {
                 unixsocket: None,
             }
         );
-        let args =
-            Args::try_parse_from(["rustq-server", "--unixsocket", "/tmp/rustq.sock"]).unwrap();
+        let args = Args::try_parse_from(["rustq-server", "-u", "/tmp/rustq.sock"]).unwrap();
         assert_eq!(args.unixsocket, Some(PathBuf::from("/tmp/rustq.sock")));
         assert_eq!(
-            Args::try_parse_from(["rustq-server".to_owned(), "--port=4321".to_owned()]).unwrap(),
+            Args::try_parse_from(["rustq-server".to_owned(), "-p4321".to_owned()]).unwrap(),
             Args {
                 config_path: "config.toml".to_owned(),
                 port: Some(4321),
@@ -380,20 +380,20 @@ mod tests {
     #[case(true)]
     #[case(false)]
     fn parses_daemonize_override(#[case] enabled: bool) {
-        let value = format!("--daemonize={enabled}");
+        let value = format!("-d{enabled}");
         let args = Args::try_parse_from(["rustq-server", &value]).unwrap();
         assert_eq!(args.daemonize, Some(enabled));
     }
 
     #[test]
     fn parses_pid_file_override() {
-        let args = Args::try_parse_from(["rustq-server", "--pid-file", "override.pid"]).unwrap();
+        let args = Args::try_parse_from(["rustq-server", "-P", "override.pid"]).unwrap();
         assert_eq!(args.pid_file.as_deref(), Some("override.pid"));
     }
 
     #[test]
     fn parses_log_file_override() {
-        let args = Args::try_parse_from(["rustq-server", "--log-file", "override.log"]).unwrap();
+        let args = Args::try_parse_from(["rustq-server", "-f", "override.log"]).unwrap();
         assert_eq!(args.log_file.as_deref(), Some("override.log"));
     }
 
