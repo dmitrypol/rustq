@@ -1,63 +1,30 @@
 use clap::Parser;
-#[cfg(unix)]
-use daemonize2::Daemonize;
-use rustq::{Config, respond};
-use std::fmt::{self, Display, Formatter};
+use rustq::{
+    Config, LogLevel,
+    args::{ConnectionArgs, DaemonArgs, LoggingArgs, ServerOverrides},
+};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, Write};
+use std::net::TcpListener;
 #[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
-use std::str::FromStr;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::thread;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+#[path = "rustq-server/connection.rs"]
+mod connection;
+#[path = "rustq-server/daemon.rs"]
+mod daemon;
+
+use connection::serve_connections;
+use daemon::daemonize;
 const STARTUP_BANNER: &str = r"  ____            ___
  |  _ \ _   _ ___/ _ \ _   _  ___
  | |_) | | | / __| | | | | | |/ _ \
  |  _ <| |_| \__ \ |_| | |_| |  __/
 |_| \_\__,_|___/\__\_\__,_|\___|";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LogLevel {
-    Trace,
-    Debug,
-    Info,
-    Warn,
-    Error,
-}
-
-impl Display for LogLevel {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Trace => "trace",
-            Self::Debug => "debug",
-            Self::Info => "info",
-            Self::Warn => "warn",
-            Self::Error => "error",
-        })
-    }
-}
-
-impl FromStr for LogLevel {
-    type Err = io::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "trace" => Ok(Self::Trace),
-            "debug" => Ok(Self::Debug),
-            "info" => Ok(Self::Info),
-            "warn" => Ok(Self::Warn),
-            "error" => Ok(Self::Error),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid log level: {value}"),
-            )),
-        }
-    }
-}
 
 #[derive(Debug, Parser, PartialEq, Eq)]
 #[command(name = "rustq-server")]
@@ -65,77 +32,45 @@ struct Args {
     #[arg(short = 'c', long = "config", default_value = "config.toml")]
     config_path: String,
 
-    #[arg(short = 'p', long)]
-    port: Option<u16>,
+    #[command(flatten)]
+    connection: ConnectionArgs,
 
-    #[arg(short = 'l', long)]
-    log_level: Option<LogLevel>,
+    #[command(flatten)]
+    logging: LoggingArgs,
 
-    #[arg(short = 'f', long, value_name = "PATH")]
-    log_file: Option<String>,
-
-    #[arg(short = 'd', long, value_name = "BOOL")]
-    daemonize: Option<bool>,
-
-    #[arg(short = 'P', long, value_name = "PATH")]
-    pid_file: Option<String>,
-
-    #[arg(short = 'u', long, value_name = "PATH")]
-    unixsocket: Option<PathBuf>,
-}
-
-struct PidFileGuard {
-    path: PathBuf,
-}
-
-impl Drop for PidFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+    #[command(flatten)]
+    daemon: DaemonArgs,
 }
 
 fn main() -> io::Result<()> {
-    let args = Args::parse();
+    let Args {
+        config_path,
+        connection,
+        logging,
+        daemon,
+    } = Args::parse();
     run_server(
-        &args.config_path,
-        args.port,
-        args.log_level,
-        args.log_file,
-        args.daemonize,
-        args.pid_file,
-        args.unixsocket,
+        &config_path,
+        ServerOverrides {
+            connection,
+            logging,
+            daemon,
+        },
     )
 }
 
-fn run_server(
-    config_path: &str,
-    port_override: Option<u16>,
-    log_level_override: Option<LogLevel>,
-    log_file_override: Option<String>,
-    daemonize_override: Option<bool>,
-    pid_file_override: Option<String>,
-    unixsocket_override: Option<PathBuf>,
-) -> io::Result<()> {
+fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
     let mut config = Config::load(config_path)?;
-    if let Some(port) = port_override {
-        config.set_port(port);
-    }
-    if let Some(daemonize) = daemonize_override {
-        config.set_daemonize(daemonize);
-    }
-    if let Some(pid_file) = pid_file_override {
-        config.set_pid_file(pid_file.into());
-    }
-    if let Some(unixsocket) = unixsocket_override {
-        config.set_unixsocket(Some(unixsocket));
-    }
+    overrides.apply_to(&mut config);
     let _pid_file = daemonize(&config)?;
-    let log_level = log_level_override.unwrap_or(config.logging().level().parse()?);
-    let log_file = log_file_override.or_else(|| config.logging().file().as_ref().cloned());
-    init_tracing(log_level, log_file.as_deref())?;
+    init_tracing(
+        *config.logging().level(),
+        config.logging().file().as_deref(),
+    )?;
     let listener = TcpListener::bind(config.address()?)?;
     #[cfg(unix)]
     let _unixsocket = config
+        .connection()
         .unixsocket()
         .as_ref()
         .map(|path| bind_unixsocket(path))
@@ -159,7 +94,7 @@ fn run_server(
 }
 
 #[cfg(unix)]
-fn bind_unixsocket(path: &PathBuf) -> io::Result<UnixListener> {
+fn bind_unixsocket(path: &Path) -> io::Result<UnixListener> {
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -168,37 +103,9 @@ fn bind_unixsocket(path: &PathBuf) -> io::Result<UnixListener> {
     UnixListener::bind(path)
 }
 
-fn daemonize(config: &Config) -> io::Result<Option<PidFileGuard>> {
-    if !config.daemonize() {
-        return Ok(None);
-    }
-
-    #[cfg(not(unix))]
-    return Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "daemon mode is only supported on Unix platforms",
-    ));
-
-    #[cfg(unix)]
-    {
-        let pid_path = config.pid_file().clone();
-        let working_directory = std::env::current_dir()?;
-        unsafe {
-            Daemonize::new()
-                .pid_file(&pid_path)
-                .working_directory(working_directory)
-                .start()
-        }
-        .map_err(|error| io::Error::other(error.to_string()))?;
-
-        Ok(Some(PidFileGuard { path: pid_path }))
-    }
-}
-
-fn init_tracing(level: LogLevel, file_path: Option<&str>) -> io::Result<()> {
+fn init_tracing(level: LogLevel, file_path: Option<&Path>) -> io::Result<()> {
     let filter = EnvFilter::try_new(level.to_string())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-
     match file_path {
         None => tracing_subscriber::fmt()
             .with_env_filter(filter)
@@ -215,63 +122,13 @@ fn init_tracing(level: LogLevel, file_path: Option<&str>) -> io::Result<()> {
     }
 }
 
-trait ClientStream: Read + Write + Send + Sized + 'static {
-    fn try_clone(&self) -> io::Result<Self>;
-}
-
-impl ClientStream for TcpStream {
-    fn try_clone(&self) -> io::Result<Self> {
-        TcpStream::try_clone(self)
-    }
-}
-
-#[cfg(unix)]
-impl ClientStream for UnixStream {
-    fn try_clone(&self) -> io::Result<Self> {
-        UnixStream::try_clone(self)
-    }
-}
-
-fn serve_connections<I, S>(streams: I) -> io::Result<()>
-where
-    I: IntoIterator<Item = io::Result<S>>,
-    S: ClientStream,
-{
-    for stream in streams {
-        match stream {
-            Ok(stream) => {
-                thread::spawn(|| {
-                    if let Err(error) = handle_client(stream) {
-                        error!(%error, "client connection failed");
-                    }
-                });
-            }
-            Err(error) => warn!(%error, "failed to accept client"),
-        }
-    }
-    Ok(())
-}
-
-fn handle_client<S: ClientStream>(mut stream: S) -> io::Result<()> {
-    let reader_stream = stream.try_clone()?;
-    let reader = BufReader::new(reader_stream);
-    for line in reader.lines() {
-        let line = line?;
-        if let Some(response) = respond(&line) {
-            writeln!(stream, "{response}")?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        Args, Config, LogLevel, PidFileGuard, daemonize, handle_client, init_tracing, run_server,
-        serve_connections,
-    };
+    use super::connection::handle_client;
+    use super::{Args, LogLevel, init_tracing, run_server, serve_connections};
     use clap::Parser;
     use rstest::rstest;
+    use rustq::args::{ConnectionArgs, DaemonArgs, LoggingArgs, ServerOverrides};
     use std::fs;
     use std::io::{self, BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
@@ -340,38 +197,41 @@ mod tests {
             .unwrap(),
             Args {
                 config_path: "custom.toml".to_owned(),
-                port: Some(4321),
-                log_level: Some(LogLevel::Debug),
-                daemonize: None,
-                pid_file: None,
-                log_file: None,
-                unixsocket: None,
+                connection: ConnectionArgs {
+                    port: Some(4321),
+                    unixsocket: None,
+                },
+                logging: LoggingArgs {
+                    level: Some(LogLevel::Debug),
+                    file: None,
+                },
+                daemon: DaemonArgs::default(),
             }
         );
         let args = Args::try_parse_from(["rustq-server", "-u", "/tmp/rustq.sock"]).unwrap();
-        assert_eq!(args.unixsocket, Some(PathBuf::from("/tmp/rustq.sock")));
+        assert_eq!(
+            args.connection.unixsocket,
+            Some(PathBuf::from("/tmp/rustq.sock"))
+        );
         assert_eq!(
             Args::try_parse_from(["rustq-server".to_owned(), "-p4321".to_owned()]).unwrap(),
             Args {
                 config_path: "config.toml".to_owned(),
-                port: Some(4321),
-                log_level: None,
-                daemonize: None,
-                pid_file: None,
-                log_file: None,
-                unixsocket: None,
+                connection: ConnectionArgs {
+                    port: Some(4321),
+                    unixsocket: None,
+                },
+                logging: LoggingArgs::default(),
+                daemon: DaemonArgs::default(),
             }
         );
         assert_eq!(
             Args::try_parse_from(["rustq-server".to_owned()]).unwrap(),
             Args {
                 config_path: "config.toml".to_owned(),
-                port: None,
-                log_level: None,
-                daemonize: None,
-                pid_file: None,
-                log_file: None,
-                unixsocket: None,
+                connection: ConnectionArgs::default(),
+                logging: LoggingArgs::default(),
+                daemon: DaemonArgs::default(),
             }
         );
     }
@@ -382,19 +242,25 @@ mod tests {
     fn parses_daemonize_override(#[case] enabled: bool) {
         let value = format!("-d{enabled}");
         let args = Args::try_parse_from(["rustq-server", &value]).unwrap();
-        assert_eq!(args.daemonize, Some(enabled));
+        assert_eq!(args.daemon.enabled, Some(enabled));
     }
 
     #[test]
     fn parses_pid_file_override() {
         let args = Args::try_parse_from(["rustq-server", "-P", "override.pid"]).unwrap();
-        assert_eq!(args.pid_file.as_deref(), Some("override.pid"));
+        assert_eq!(
+            args.daemon.pid_file.as_deref(),
+            Some(std::path::Path::new("override.pid"))
+        );
     }
 
     #[test]
     fn parses_log_file_override() {
         let args = Args::try_parse_from(["rustq-server", "-f", "override.log"]).unwrap();
-        assert_eq!(args.log_file.as_deref(), Some("override.log"));
+        assert_eq!(
+            args.logging.file.as_deref(),
+            Some(std::path::Path::new("override.log"))
+        );
     }
 
     #[rstest]
@@ -424,22 +290,16 @@ mod tests {
     }
 
     #[test]
-    fn does_not_daemonize_when_disabled() {
-        let config = Config::default();
-        assert!(daemonize(&config).unwrap().is_none());
-    }
-
-    #[test]
     fn rejects_log_file_path_that_is_not_a_file() {
         let directory = tempdir().unwrap();
-        assert!(init_tracing(LogLevel::Info, Some(directory.path().to_str().unwrap())).is_err());
+        assert!(init_tracing(LogLevel::Info, Some(directory.path())).is_err());
     }
 
     #[test]
     fn reports_missing_config_before_starting_server() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("missing.toml");
-        assert!(run_server(path.to_str().unwrap(), None, None, None, None, None, None).is_err());
+        assert!(run_server(path.to_str().unwrap(), ServerOverrides::default()).is_err());
     }
 
     #[test]
@@ -447,15 +307,7 @@ mod tests {
         let file = NamedTempFile::new().unwrap();
         fs::write(file.path(), "[logging]\nlevel = \"verbose\"\n").unwrap();
 
-        let result = run_server(
-            file.path().to_str().unwrap(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        let result = run_server(file.path().to_str().unwrap(), ServerOverrides::default());
 
         assert!(result.is_err());
     }
@@ -467,27 +319,23 @@ mod tests {
 
         let result = run_server(
             file.path().to_str().unwrap(),
-            Some(4321),
-            Some(LogLevel::Info),
-            None,
-            Some(false),
-            Some("override.pid".to_owned()),
-            None,
+            ServerOverrides {
+                connection: ConnectionArgs {
+                    port: Some(4321),
+                    unixsocket: None,
+                },
+                logging: LoggingArgs {
+                    level: Some(LogLevel::Info),
+                    file: None,
+                },
+                daemon: DaemonArgs {
+                    enabled: Some(false),
+                    pid_file: Some("override.pid".into()),
+                },
+            },
         );
 
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn removes_pid_file_when_guard_is_dropped() {
-        let directory = tempdir().unwrap();
-        let path = directory.path().join("rustq-server.pid");
-        fs::write(&path, "1234\n").unwrap();
-        {
-            let _guard = PidFileGuard { path: path.clone() };
-            assert!(path.exists());
-        }
-        assert!(!path.exists());
     }
 
     #[cfg(unix)]
