@@ -62,6 +62,7 @@ fn main() -> io::Result<()> {
 fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
     let mut config = Config::load(config_path)?;
     overrides.apply_to(&mut config);
+    rustq::stats::Stats::initialize();
     let _pid_file = daemonize(&config)?;
     init_tracing(
         *config.logging().level(),

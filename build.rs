@@ -1,4 +1,7 @@
-use std::{env, fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 fn main() {
     // Direct children of this directory are RustQ's built-in command modules.
@@ -9,37 +12,8 @@ fn main() {
     // Re-run this script when a command module is added, removed, or renamed.
     println!("cargo:rerun-if-changed={}", commands_directory.display());
 
-    // Discover both single-file modules (for example, `echo.rs`) and directory
-    // modules (for example, `admin/mod.rs`). `mod.rs` itself is the dispatcher,
-    // not a command module, so it is deliberately excluded.
-    let mut modules = fs::read_dir(commands_directory)
-        .expect("read commands directory")
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?.to_owned();
-
-            if path.is_dir() && path.join("mod.rs").is_file() {
-                Some((
-                    name,
-                    // `include!` evaluates this generated file from OUT_DIR, so
-                    // module paths must be absolute rather than source-relative.
-                    path.join("mod.rs")
-                        .canonicalize()
-                        .expect("canonicalize command module"),
-                ))
-            } else if path.extension().is_some_and(|extension| extension == "rs")
-                && path.file_stem().is_some_and(|stem| stem != "mod")
-            {
-                Some((
-                    path.file_stem()?.to_str()?.to_owned(),
-                    path.canonicalize().expect("canonicalize command module"),
-                ))
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
+    let mut modules = Vec::new();
+    discover_commands(commands_directory, "", &mut modules);
     modules.sort_by(|left, right| left.0.cmp(&right.0));
 
     // The generated declarations make the discovered source modules available
@@ -66,4 +40,48 @@ fn main() {
     let output =
         Path::new(&env::var("OUT_DIR").expect("Cargo sets OUT_DIR")).join("command_registry.rs");
     fs::write(output, registry).expect("write command registry");
+}
+
+// Recursively find command source files below `src/commands`.
+//
+// Category directories are represented in the generated registry by flattening
+// their path into a unique Rust module name (for example, `admin/info.rs`
+// becomes `admin_info`). `mod.rs` files are skipped because they define module
+// wiring rather than individual commands.
+fn discover_commands(directory: &Path, prefix: &str, modules: &mut Vec<(String, PathBuf)>) {
+    for entry in fs::read_dir(directory)
+        .expect("read commands directory")
+        .flatten()
+    {
+        let path = entry.path();
+        if path.is_dir() {
+            // Carry the directory path into the module-name prefix while
+            // continuing the search through nested command categories.
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            let next_prefix = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}_{name}")
+            };
+            discover_commands(&path, &next_prefix, modules);
+        } else if path.extension().is_some_and(|extension| extension == "rs")
+            && path.file_stem().is_some_and(|stem| stem != "mod")
+        {
+            // Each Rust source file (except `mod.rs`) is an independently
+            // registered command and must export a `COMMAND` static.
+            let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap();
+            let module = if prefix.is_empty() {
+                stem.to_owned()
+            } else {
+                format!("{prefix}_{stem}")
+            };
+            modules.push((
+                module,
+                path.canonicalize().expect("canonicalize command module"),
+            ));
+        }
+    }
 }

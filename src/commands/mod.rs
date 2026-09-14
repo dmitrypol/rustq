@@ -57,6 +57,6 @@ mod tests {
             .map(|command| command.name())
             .collect::<Vec<_>>();
 
-        assert_eq!(names, ["PING", "ECHO", "HELP"]);
+        assert_eq!(names, ["INFO", "PING", "ECHO", "HELP"]);
     }
 }

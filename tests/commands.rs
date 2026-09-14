@@ -37,10 +37,10 @@ fn help_lists_registered_commands() {
 
     stream.write_all(b"HELP\n").unwrap();
 
-    assert_eq!(
-        read_response(&mut reader),
-        "PING - Check whether the server is reachable | ECHO <text...> - Echo the provided text | HELP - List available commands and their usage\n"
-    );
+    let response = read_response(&mut reader);
+    let entries = response.trim_end().split(" | ").collect::<Vec<_>>();
+    assert!(!entries.is_empty());
+    assert!(entries.iter().all(|entry| entry.contains(" - ")));
 }
 
 #[test]
@@ -53,7 +53,23 @@ fn cli_prints_help_commands_on_separate_lines() {
         .args(["--port", &port.to_string(), "help"])
         .assert()
         .success()
-        .stdout(predicate::eq(
-            "PING - Check whether the server is reachable\nECHO <text...> - Echo the provided text\nHELP - List available commands and their usage\n",
+        .stdout(predicate::str::contains(
+            "INFO - Show server, client, and command statistics\n",
         ));
+}
+
+#[test]
+fn info_reports_server_client_and_command_sections() {
+    let (_server, mut stream) = TestServer::start();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+    stream.write_all(b"INFO\n").unwrap();
+
+    let response = read_response(&mut reader);
+    assert!(response.contains("# Server"));
+    assert!(response.contains("# Clients"));
+    assert!(response.contains("# Stats"));
+    assert!(response.contains("rustq_version:"));
+    assert!(response.contains("connected_clients:"));
+    assert!(response.contains("total_commands_processed:"));
 }

@@ -1,4 +1,4 @@
-use super::super::Command;
+use crate::commands::Command;
 use crate::protocol::{Request, Response};
 
 pub(crate) struct PingCommand;
@@ -20,7 +20,8 @@ impl Command for PingCommand {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::super::Command, COMMAND};
+    use super::COMMAND;
+    use crate::commands::Command;
     use crate::protocol::{Request, Response};
     use rstest::rstest;
 

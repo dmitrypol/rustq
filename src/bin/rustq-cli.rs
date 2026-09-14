@@ -157,7 +157,10 @@ fn run_client_stream<S: ClientConnection, R: BufRead, W: Write>(
 }
 
 fn write_response<W: Write>(output: &mut W, command: &str, response: &str) -> io::Result<()> {
-    if command.trim().eq_ignore_ascii_case("HELP") {
+    if matches!(
+        command.trim().to_ascii_uppercase().as_str(),
+        "HELP" | "INFO"
+    ) {
         if !response.trim().is_empty() {
             for line in response.split(" | ") {
                 writeln!(output, "{}", line.trim())?;
@@ -223,9 +226,20 @@ mod tests {
         assert_eq!(
             formatted_response(
                 "help",
-                "PING - Check whether the server is reachable | ECHO <text...> - Echo the provided text | HELP - List available commands and their usage",
+                "INFO - Show server, client, and command statistics | PING - Check whether the server is reachable | ECHO <text...> - Echo the provided text | HELP - List available commands and their usage",
             ),
-            b"PING - Check whether the server is reachable\nECHO <text...> - Echo the provided text\nHELP - List available commands and their usage\n"
+            b"INFO - Show server, client, and command statistics\nPING - Check whether the server is reachable\nECHO <text...> - Echo the provided text\nHELP - List available commands and their usage\n"
+        );
+    }
+
+    #[test]
+    fn formats_info_with_one_field_per_line() {
+        assert_eq!(
+            formatted_response(
+                "info",
+                "# Server | rustq_version:0.1.0 | uptime_in_seconds:0"
+            ),
+            b"# Server\nrustq_version:0.1.0\nuptime_in_seconds:0\n"
         );
     }
 

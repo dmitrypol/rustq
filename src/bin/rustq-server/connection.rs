@@ -44,9 +44,12 @@ where
 }
 
 pub(super) fn handle_client<S: ClientStream>(mut stream: S) -> io::Result<()> {
+    let _client_guard = rustq::stats::ClientGuard::new();
     let reader_stream = stream.try_clone()?;
     for line in BufReader::new(reader_stream).lines() {
-        if let Some(response) = respond(&line?) {
+        let line = line?;
+        rustq::stats::Stats::record_command();
+        if let Some(response) = respond(&line) {
             writeln!(stream, "{response}")?;
         }
     }
