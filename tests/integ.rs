@@ -1,112 +1,17 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
-use rstest::{fixture, rstest};
+use rstest::rstest;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command as ProcessCommand, Output, Stdio};
-use std::sync::{Mutex, MutexGuard};
-use std::thread;
-use std::time::Duration;
-use tempfile::{NamedTempFile, TempDir, tempdir};
+use std::process::{Command as ProcessCommand, Stdio};
+use std::sync::MutexGuard;
+use tempfile::{NamedTempFile, TempDir};
 
-static SERVER_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-#[fixture]
-fn serialized_server() -> MutexGuard<'static, ()> {
-    SERVER_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-}
-
-#[fixture]
-fn temp_workspace() -> TempDir {
-    tempdir().unwrap()
-}
-
-fn test_config(directory: &Path, port: u16) -> PathBuf {
-    let path = directory.join("config.toml");
-    fs::write(&path, format!("host = \"127.0.0.1\"\nport = {port}\n")).unwrap();
-    path
-}
-
-fn logging_config(directory: &Path, port: u16, level: &str, file: &Path) -> PathBuf {
-    let path = directory.join("config.toml");
-    fs::write(
-        &path,
-        format!(
-            "host = \"127.0.0.1\"\nport = {port}\n[logging]\nlevel = \"{level}\"\nfile = \"{}\"\n",
-            file.display()
-        ),
-    )
-    .unwrap();
-    path
-}
-
-fn unused_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-fn wait_for_server(address: &str) -> TcpStream {
-    for _ in 0..50 {
-        if let Ok(stream) = TcpStream::connect(address) {
-            return stream;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    panic!("server did not start at {address}");
-}
-
-#[cfg(unix)]
-fn wait_for_unixsocket_server(path: &Path) -> UnixStream {
-    for _ in 0..50 {
-        if let Ok(stream) = UnixStream::connect(path) {
-            return stream;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    panic!("server did not start at {}", path.display());
-}
-
-struct TestServer {
-    child: Option<Child>,
-}
-
-impl TestServer {
-    fn new(child: Child) -> Self {
-        Self { child: Some(child) }
-    }
-
-    fn stop(mut self) -> Output {
-        let mut child = self.child.take().unwrap();
-        child.kill().unwrap();
-        child.wait_with_output().unwrap()
-    }
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-fn stop_server(server: TestServer) {
-    let _ = server.stop();
-}
-
-fn stop_server_with_output(server: TestServer) -> Output {
-    server.stop()
-}
+mod utils;
+use utils::{
+    TestServer, logging_config, serialized_server, stop_server, stop_server_with_output,
+    temp_workspace, test_config, unused_port, wait_for_server, wait_for_unixsocket_server,
+};
 
 #[rstest]
 fn server_and_cli_exchange_messages(

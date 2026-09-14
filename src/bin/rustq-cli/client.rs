@@ -1,4 +1,3 @@
-use rustq::PONG_RESPONSE;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 #[cfg(unix)]
@@ -116,7 +115,7 @@ impl<S: ClientConnection> Client<S> {
                 "server closed the connection",
             ));
         }
-        if response.trim_end() != PONG_RESPONSE {
+        if response.starts_with("ERR ") {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
                 format!("unexpected server response: {response:?}"),
@@ -157,7 +156,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.write_all(b"NOPE\n").unwrap();
+            stream.write_all(b"ERR unknown request\n").unwrap();
         });
         let mut client = Client::connect(TcpStream::connect(address).unwrap()).unwrap();
         assert_eq!(
