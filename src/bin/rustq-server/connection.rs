@@ -4,7 +4,7 @@ use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 use tracing::{error, warn};
@@ -12,6 +12,53 @@ use tracing::{error, warn};
 const MAX_COMMAND_LENGTH: usize = 64 * 1024;
 const MAX_COMMAND_READ_LENGTH: u64 = (MAX_COMMAND_LENGTH + "\r\n".len()) as u64;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+#[derive(Clone)]
+pub(super) struct ConnectionLimiter {
+    /// Maximum number of handlers that may be active at once.
+    maxclients: u64,
+    /// Number of permits currently held by live client handlers.
+    active: Arc<AtomicU64>,
+}
+
+impl ConnectionLimiter {
+    pub(super) fn new(maxclients: u64) -> Self {
+        Self {
+            maxclients,
+            active: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn try_acquire(&self) -> Option<ConnectionPermit> {
+        let mut active = self.active.load(Ordering::Relaxed);
+        loop {
+            if active >= self.maxclients {
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(ConnectionPermit(self.active.clone())),
+                Err(updated) => active = updated,
+            }
+        }
+    }
+}
+
+/// RAII permit for one active client connection.
+///
+/// Dropping the permit releases the slot, including when a handler exits
+/// because of an I/O or protocol error.
+struct ConnectionPermit(Arc<AtomicU64>);
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct ShutdownToken {
@@ -54,7 +101,20 @@ impl ClientStream for UnixStream {
     }
 }
 
+#[cfg(test)]
 pub(super) fn serve_connections<I, S>(streams: I, shutdown: ShutdownToken) -> io::Result<()>
+where
+    I: IntoIterator<Item = io::Result<S>>,
+    S: ClientStream,
+{
+    serve_connections_with_limit(streams, shutdown, ConnectionLimiter::new(u64::MAX))
+}
+
+pub(super) fn serve_connections_with_limit<I, S>(
+    streams: I,
+    shutdown: ShutdownToken,
+    limiter: ConnectionLimiter,
+) -> io::Result<()>
 where
     I: IntoIterator<Item = io::Result<S>>,
     S: ClientStream,
@@ -71,9 +131,16 @@ where
                     warn!(%error, "failed to configure client connection");
                     continue;
                 }
+                let Some(permit) = limiter.try_acquire() else {
+                    warn!(
+                        maxclients = limiter.maxclients,
+                        "maximum client connections reached"
+                    );
+                    continue;
+                };
                 let client_shutdown = shutdown.clone();
                 thread::spawn(move || {
-                    if let Err(error) = handle_client(stream, client_shutdown) {
+                    if let Err(error) = handle_client_with_permit(stream, client_shutdown, permit) {
                         error!(%error, "client connection failed");
                     }
                 });
@@ -108,9 +175,19 @@ fn send_response<W: Write>(
     delivery.map(|()| requests_shutdown)
 }
 
-pub(super) fn handle_client<S: ClientStream>(
+#[cfg(test)]
+pub(super) fn handle_client<S: ClientStream>(stream: S, shutdown: ShutdownToken) -> io::Result<()> {
+    handle_client_with_permit(
+        stream,
+        shutdown,
+        ConnectionPermit(Arc::new(AtomicU64::new(1))),
+    )
+}
+
+fn handle_client_with_permit<S: ClientStream>(
     mut stream: S,
     shutdown: ShutdownToken,
+    _permit: ConnectionPermit,
 ) -> io::Result<()> {
     let _client_guard = rustq::stats::ClientGuard::new();
     let reader_stream = stream.try_clone()?;
@@ -144,7 +221,9 @@ pub(super) fn handle_client<S: ClientStream>(
 
 #[cfg(test)]
 mod tests {
-    use super::{ShutdownToken, handle_client, send_response, serve_connections};
+    use super::{
+        ConnectionLimiter, ShutdownToken, handle_client, send_response, serve_connections,
+    };
     use rustq::respond;
     use std::io::{self, BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
@@ -277,5 +356,24 @@ mod tests {
         let errors: Vec<std::io::Result<TcpStream>> =
             vec![Err(std::io::Error::other("accept failed"))];
         assert!(serve_connections(errors, ShutdownToken::default()).is_ok());
+    }
+
+    #[test]
+    fn maxclients_zero_refuses_all_connections() {
+        let limiter = ConnectionLimiter::new(0);
+
+        assert!(limiter.try_acquire().is_none());
+    }
+
+    #[test]
+    fn maxclients_releases_capacity_when_client_disconnects() {
+        let limiter = ConnectionLimiter::new(1);
+        let permit = limiter
+            .try_acquire()
+            .expect("first client should be accepted");
+
+        assert!(limiter.try_acquire().is_none());
+        drop(permit);
+        assert!(limiter.try_acquire().is_some());
     }
 }

@@ -43,6 +43,7 @@ pub struct DaemonArgs {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ServerOverrides {
     pub connection: ConnectionArgs,
+    pub maxclients: Option<u64>,
     pub logging: LoggingArgs,
     pub daemon: DaemonArgs,
 }
@@ -52,6 +53,9 @@ impl ServerOverrides {
     /// for every omitted option.
     pub fn apply_to(&self, config: &mut Config) {
         self.connection.apply_to(config.connection_mut());
+        if let Some(maxclients) = self.maxclients {
+            config.connection_mut().set_maxclients(maxclients);
+        }
         if let Some(level) = self.logging.level {
             config.logging_mut().set_level(level);
         }
@@ -107,12 +111,28 @@ mod tests {
     }
 
     #[test]
+    fn applies_maxclients_override() {
+        let overrides = ServerOverrides {
+            connection: ConnectionArgs::default(),
+            maxclients: Some(42),
+            logging: LoggingArgs::default(),
+            daemon: DaemonArgs::default(),
+        };
+        let mut config = Config::default();
+
+        overrides.apply_to(&mut config);
+
+        assert_eq!(*config.connection().maxclients(), 42);
+    }
+
+    #[test]
     fn applies_grouped_server_overrides() {
         let overrides = ServerOverrides {
             connection: ConnectionArgs {
                 port: Some(4321),
                 unixsocket: None,
             },
+            maxclients: None,
             logging: LoggingArgs {
                 level: Some(LogLevel::Debug),
                 file: Some("server.log".into()),

@@ -19,7 +19,7 @@ mod connection;
 #[path = "rustq-server/daemon.rs"]
 mod daemon;
 
-use connection::{ShutdownToken, serve_connections};
+use connection::{ConnectionLimiter, ShutdownToken, serve_connections_with_limit};
 use daemon::daemonize;
 const STARTUP_BANNER: &str = r"  ____            ___
  |  _ \ _   _ ___/ _ \ _   _  ___
@@ -41,6 +41,9 @@ struct Args {
 
     #[command(flatten)]
     daemon: DaemonArgs,
+
+    #[arg(long = "maxclients", value_name = "N")]
+    maxclients: Option<u64>,
 }
 
 fn main() -> io::Result<()> {
@@ -49,11 +52,13 @@ fn main() -> io::Result<()> {
         connection,
         logging,
         daemon,
+        maxclients,
     } = Args::parse();
     run_server(
         &config_path,
         ServerOverrides {
             connection,
+            maxclients,
             logging,
             daemon,
         },
@@ -89,14 +94,18 @@ fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
     info!(address = %listener.local_addr()?, "rustq-server listening");
 
     let shutdown = ShutdownToken::default();
+    let limiter = ConnectionLimiter::new(*config.connection().maxclients());
 
     #[cfg(unix)]
     let unix_server = _unixsocket.map(|unix_listener| {
         let unix_shutdown = shutdown.clone();
-        thread::spawn(move || serve_connections(unix_listener.incoming(), unix_shutdown))
+        let unix_limiter = limiter.clone();
+        thread::spawn(move || {
+            serve_connections_with_limit(unix_listener.incoming(), unix_shutdown, unix_limiter)
+        })
     });
 
-    let tcp_result = serve_connections(listener.incoming(), shutdown);
+    let tcp_result = serve_connections_with_limit(listener.incoming(), shutdown, limiter);
 
     #[cfg(unix)]
     if let Some(unix_server) = unix_server {
@@ -139,8 +148,8 @@ fn init_tracing(level: LogLevel, file_path: Option<&Path>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::connection::{ShutdownToken, handle_client};
-    use super::{Args, LogLevel, init_tracing, run_server, serve_connections};
+    use super::connection::{ShutdownToken, handle_client, serve_connections};
+    use super::{Args, LogLevel, init_tracing, run_server};
     use clap::Parser;
     use rstest::rstest;
     use rustq::args::{ConnectionArgs, DaemonArgs, LoggingArgs, ServerOverrides};
@@ -216,6 +225,7 @@ mod tests {
                     port: Some(4321),
                     unixsocket: None,
                 },
+                maxclients: None,
                 logging: LoggingArgs {
                     level: Some(LogLevel::Debug),
                     file: None,
@@ -236,6 +246,7 @@ mod tests {
                     port: Some(4321),
                     unixsocket: None,
                 },
+                maxclients: None,
                 logging: LoggingArgs::default(),
                 daemon: DaemonArgs::default(),
             }
@@ -245,10 +256,13 @@ mod tests {
             Args {
                 config_path: "config.toml".to_owned(),
                 connection: ConnectionArgs::default(),
+                maxclients: None,
                 logging: LoggingArgs::default(),
                 daemon: DaemonArgs::default(),
             }
         );
+        let args = Args::try_parse_from(["rustq-server", "--maxclients", "42"]).unwrap();
+        assert_eq!(args.maxclients, Some(42));
     }
 
     #[rstest]
@@ -339,6 +353,7 @@ mod tests {
                     port: Some(4321),
                     unixsocket: None,
                 },
+                maxclients: None,
                 logging: LoggingArgs {
                     level: Some(LogLevel::Info),
                     file: None,

@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 1234;
+pub const DEFAULT_MAXCLIENTS: u64 = 1000;
 const DEFAULT_PID_FILE: &str = "rustq-server.pid";
 
 #[derive(Debug, Deserialize, Getters, Setters, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct ConnectionConfig {
     #[getset(get = "pub", set = "pub")]
     port: u16,
     #[getset(get = "pub", set = "pub")]
+    maxclients: u64,
+    #[getset(get = "pub", set = "pub")]
     unixsocket: Option<PathBuf>,
 }
 
@@ -27,6 +30,7 @@ impl Default for ConnectionConfig {
         Self {
             host: DEFAULT_HOST.to_owned(),
             port: DEFAULT_PORT,
+            maxclients: DEFAULT_MAXCLIENTS,
             unixsocket: None,
         }
     }
@@ -171,7 +175,9 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, ConnectionConfig, DaemonConfig, LogLevel, LoggingConfig};
+    use super::{
+        Config, ConnectionConfig, DEFAULT_MAXCLIENTS, DaemonConfig, LogLevel, LoggingConfig,
+    };
     use std::fs;
     use std::path::Path;
     use tempfile::NamedTempFile;
@@ -180,6 +186,7 @@ mod tests {
     fn default_config_uses_loopback_address() {
         let config = Config::default();
         assert_eq!(config.address().unwrap().to_string(), "127.0.0.1:1234");
+        assert_eq!(*config.connection().maxclients(), 1000);
         assert!(!config.daemon().enabled());
         assert!(config.connection().unixsocket().is_none());
         assert_eq!(config.daemon().pid_file(), Path::new("rustq-server.pid"));
@@ -191,11 +198,12 @@ mod tests {
         let file = NamedTempFile::new().unwrap();
         fs::write(
             file.path(),
-            "host = \"0.0.0.0\"\nport = 4321\nunixsocket = \"/tmp/rustq.sock\"\ndaemonize = true\npid_file = \"custom.pid\"\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
+            "host = \"0.0.0.0\"\nport = 4321\nunixsocket = \"/tmp/rustq.sock\"\nmaxclients = 42\ndaemonize = true\npid_file = \"custom.pid\"\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
         )
         .unwrap();
         let config = Config::load(file.path()).unwrap();
         assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
+        assert_eq!(*config.connection().maxclients(), 42);
         assert!(config.daemon().enabled());
         assert_eq!(
             config.connection().unixsocket().as_deref(),
@@ -227,6 +235,7 @@ mod tests {
             connection: ConnectionConfig {
                 host: "[invalid".to_owned(),
                 port: 1234,
+                maxclients: DEFAULT_MAXCLIENTS,
                 unixsocket: None,
             },
             daemon: DaemonConfig::default(),

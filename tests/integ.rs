@@ -2,7 +2,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use rstest::rstest;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::MutexGuard;
@@ -87,6 +87,37 @@ fn shutdown_stops_tcp_server(serialized_server: MutexGuard<'static, ()>, temp_wo
     let output = server.wait_for_exit();
     assert!(output.status.success());
     assert!(TcpStream::connect(address).is_err());
+}
+
+#[rstest]
+fn maxclients_zero_refuses_connections(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
+    let port = unused_port();
+    let address = format!("127.0.0.1:{port}");
+    let config = temp_workspace.path().join("config.toml");
+    fs::write(&config, format!("host = \"127.0.0.1\"\nport = {port}\n")).unwrap();
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .args(["--config", config.to_str().unwrap(), "--maxclients", "0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    let mut connection = wait_for_server(&address);
+    connection
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    connection.write_all(b"PING\n").unwrap();
+    let mut response = [0_u8; 1];
+    let result = connection.read(&mut response);
+    assert!(matches!(result, Err(_) | Ok(0)));
+
+    stop_server(server);
 }
 
 #[cfg(unix)]
@@ -190,6 +221,7 @@ fn binaries_report_help(#[case] binary: &str) {
 #[case("rustq-server", &["--port", "not-a-port"])]
 #[case("rustq-server", &["--unknown"])]
 #[case("rustq-cli", &["--unknown"])]
+#[case("rustq-cli", &["--maxclients", "42"])]
 fn binaries_reject_invalid_arguments(#[case] binary: &str, #[case] arguments: &[&str]) {
     Command::cargo_bin(binary)
         .unwrap()
