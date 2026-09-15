@@ -1,16 +1,15 @@
-use crate::commands::Command;
+use crate::commands::{Command, CommandInfo};
 use crate::protocol::{Request, Response};
 
 pub(crate) struct PingCommand;
 pub(crate) static COMMAND: PingCommand = PingCommand;
 
 impl Command for PingCommand {
-    fn name(&self) -> &'static str {
-        "PING"
-    }
-
-    fn help(&self) -> &'static str {
-        "PING - Check whether the server is reachable"
+    fn info(&self) -> CommandInfo {
+        CommandInfo {
+            name: "PING",
+            help: "PING - Check whether the server is reachable",
+        }
     }
 
     fn execute(&self, _request: &Request<'_>) -> Response {

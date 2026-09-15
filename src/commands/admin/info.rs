@@ -1,14 +1,15 @@
-use crate::commands::Command;
+use crate::commands::{Command, CommandInfo};
 use crate::protocol::{Request, Response};
 
 pub(crate) struct InfoCommand;
 pub(crate) static COMMAND: InfoCommand = InfoCommand;
 
 impl Command for InfoCommand {
-    fn name(&self) -> &'static str { "INFO" }
-
-    fn help(&self) -> &'static str {
-        "INFO - Show server, client, and command statistics"
+    fn info(&self) -> CommandInfo {
+        CommandInfo {
+            name: "INFO",
+            help: "INFO - Show server, client, and command statistics",
+        }
     }
 
     fn execute(&self, _request: &Request<'_>) -> Response {

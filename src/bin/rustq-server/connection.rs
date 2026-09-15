@@ -6,6 +6,9 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use tracing::{error, warn};
 
+const MAX_COMMAND_LENGTH: usize = 64 * 1024;
+const MAX_COMMAND_READ_LENGTH: u64 = (MAX_COMMAND_LENGTH + "\r\n".len()) as u64;
+
 pub(super) trait ClientStream: Read + Write + Send + Sized + 'static {
     fn try_clone(&self) -> io::Result<Self>;
 }
@@ -46,14 +49,30 @@ where
 pub(super) fn handle_client<S: ClientStream>(mut stream: S) -> io::Result<()> {
     let _client_guard = rustq::stats::ClientGuard::new();
     let reader_stream = stream.try_clone()?;
-    for line in BufReader::new(reader_stream).lines() {
-        let line = line?;
+    let mut reader = BufReader::new(reader_stream);
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let bytes_read = (&mut reader)
+            .take(MAX_COMMAND_READ_LENGTH)
+            .read_line(&mut line)?;
+        if bytes_read == 0 {
+            return Ok(());
+        }
+
+        let command = line.strip_suffix('\n').unwrap_or(&line);
+        let command = command.strip_suffix('\r').unwrap_or(command);
+        if command.len() > MAX_COMMAND_LENGTH {
+            writeln!(stream, "ERR command too long")?;
+            return Ok(());
+        }
+
         rustq::stats::Stats::record_command();
-        if let Some(response) = respond(&line) {
+        if let Some(response) = respond(command) {
             writeln!(stream, "{response}")?;
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -82,6 +101,44 @@ mod tests {
         reader.read_line(&mut response).unwrap();
         assert_eq!(response, "ERR unknown request\n");
         drop(reader);
+        assert!(server.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn accepts_maximum_command_then_rejects_oversized_command() {
+        const MAX_COMMAND_LENGTH: usize = 64 * 1024;
+        const ECHO_PREFIX_LENGTH: usize = "ECHO ".len();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_client(stream)
+        });
+
+        let mut client = TcpStream::connect(address).unwrap();
+        let maximum_payload = "x".repeat(MAX_COMMAND_LENGTH - ECHO_PREFIX_LENGTH);
+        writeln!(client, "ECHO {maximum_payload}").unwrap();
+
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut response = String::new();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(response.len(), maximum_payload.len() + 1);
+        assert!(response.ends_with('\n'));
+        assert!(
+            response[..response.len() - 1]
+                .bytes()
+                .all(|byte| byte == b'x')
+        );
+
+        let oversized_payload = format!("{maximum_payload}x");
+        writeln!(client, "ECHO {oversized_payload}").unwrap();
+        response.clear();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(response, "ERR command too long\n");
+
+        response.clear();
+        assert_eq!(reader.read_line(&mut response).unwrap(), 0);
         assert!(server.join().unwrap().is_ok());
     }
 

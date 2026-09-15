@@ -1,8 +1,21 @@
 use crate::protocol::{Request, Response};
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CommandInfo {
+    name: &'static str,
+    help: &'static str,
+}
+
 pub(crate) trait Command: Sync {
-    fn name(&self) -> &'static str;
-    fn help(&self) -> &'static str;
+    fn info(&self) -> CommandInfo;
+
+    fn name(&self) -> &'static str {
+        self.info().name
+    }
+
+    fn help(&self) -> &'static str {
+        self.info().help
+    }
     fn execute(&self, request: &Request<'_>) -> Response;
 }
 
@@ -58,5 +71,14 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(names, ["INFO", "PING", "ECHO", "HELP"]);
+    }
+
+    #[test]
+    fn registered_commands_have_complete_metadata() {
+        assert!(
+            COMMANDS.iter().all(|command| {
+                !command.info().name.is_empty() && !command.info().help.is_empty()
+            })
+        );
     }
 }

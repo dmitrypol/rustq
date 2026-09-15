@@ -1,16 +1,15 @@
-use super::Command;
+use super::{Command, CommandInfo};
 use crate::protocol::{Request, Response};
 
 pub(super) struct EchoCommand;
 pub(super) static COMMAND: EchoCommand = EchoCommand;
 
 impl Command for EchoCommand {
-    fn name(&self) -> &'static str {
-        "ECHO"
-    }
-
-    fn help(&self) -> &'static str {
-        "ECHO <text...> - Echo the provided text"
+    fn info(&self) -> CommandInfo {
+        CommandInfo {
+            name: "ECHO",
+            help: "ECHO <text...> - Echo the provided text",
+        }
     }
 
     fn execute(&self, request: &Request<'_>) -> Response {

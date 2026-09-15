@@ -1,14 +1,15 @@
-use super::Command;
+use super::{Command, CommandInfo};
 use crate::protocol::{Request, Response};
 
 pub(super) struct HelpCommand;
 pub(super) static COMMAND: HelpCommand = HelpCommand;
 
 impl Command for HelpCommand {
-    fn name(&self) -> &'static str { "HELP" }
-
-    fn help(&self) -> &'static str {
-        "HELP - List available commands and their usage"
+    fn info(&self) -> CommandInfo {
+        CommandInfo {
+            name: "HELP",
+            help: "HELP - List available commands and their usage",
+        }
     }
 
     fn execute(&self, _request: &Request<'_>) -> Response {
