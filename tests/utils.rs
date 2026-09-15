@@ -56,6 +56,23 @@ impl TestServer {
         child.kill().unwrap();
         child.wait_with_output().unwrap()
     }
+
+    pub(crate) fn wait_for_exit(mut self) -> std::process::Output {
+        let mut child = self.child.take().unwrap();
+        for _ in 0..RETRIES {
+            if child.try_wait().unwrap().is_some() {
+                return child.wait_with_output().unwrap();
+            }
+            thread::sleep(RETRY_DELAY);
+        }
+
+        child.kill().unwrap();
+        let output = child.wait_with_output().unwrap();
+        panic!(
+            "server did not exit after SHUTDOWN; forced status: {}",
+            output.status
+        );
+    }
 }
 
 impl Drop for TestServer {

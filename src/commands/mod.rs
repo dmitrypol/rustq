@@ -70,7 +70,15 @@ mod tests {
             .map(|command| command.name())
             .collect::<Vec<_>>();
 
-        assert_eq!(names, ["INFO", "PING", "ECHO", "HELP"]);
+        assert_eq!(names, ["INFO", "PING", "SHUTDOWN", "ECHO", "HELP"]);
+    }
+
+    #[test]
+    fn dispatches_shutdown_with_a_server_shutdown_directive() {
+        let response = dispatch(&Request::parse("sHuTdOwN ignored").unwrap());
+
+        assert_eq!(response.to_string(), "OK");
+        assert!(response.requests_shutdown());
     }
 
     #[test]

@@ -3,6 +3,7 @@ use predicates::prelude::*;
 use rstest::rstest;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::MutexGuard;
 use tempfile::{NamedTempFile, TempDir};
@@ -54,6 +55,83 @@ fn server_and_cli_exchange_messages(
     assert_eq!(response, "ERR unknown request\n");
 
     stop_server(server);
+}
+
+#[rstest]
+fn shutdown_stops_tcp_server(serialized_server: MutexGuard<'static, ()>, temp_workspace: TempDir) {
+    let _serialized_server = serialized_server;
+    let port = unused_port();
+    let address = format!("127.0.0.1:{port}");
+    let config = test_config(temp_workspace.path(), port);
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .args(["--config", config.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stream = wait_for_server(&address);
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+    stream.write_all(b"SHUTDOWN\n").unwrap();
+
+    let mut response = String::new();
+    reader.read_line(&mut response).unwrap();
+    assert_eq!(response, "OK\n");
+    response.clear();
+    assert_eq!(reader.read_line(&mut response).unwrap(), 0);
+    drop(stream);
+    drop(reader);
+
+    let output = server.wait_for_exit();
+    assert!(output.status.success());
+    assert!(TcpStream::connect(address).is_err());
+}
+
+#[cfg(unix)]
+#[rstest]
+fn shutdown_over_unix_socket_stops_all_listeners(
+    serialized_server: MutexGuard<'static, ()>,
+    temp_workspace: TempDir,
+) {
+    let _serialized_server = serialized_server;
+    let tcp_port = unused_port();
+    let tcp_address = format!("127.0.0.1:{tcp_port}");
+    let socket = temp_workspace.path().join("shutdown.sock");
+    let config = temp_workspace.path().join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "host = \"127.0.0.1\"\nport = {tcp_port}\nunixsocket = \"{}\"\n",
+            socket.display()
+        ),
+    )
+    .unwrap();
+    let server = TestServer::new(
+        ProcessCommand::new(env!("CARGO_BIN_EXE_rustq-server"))
+            .args(["--config", config.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stream = wait_for_unixsocket_server(&socket);
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+    stream.write_all(b"SHUTDOWN\n").unwrap();
+
+    let mut response = String::new();
+    reader.read_line(&mut response).unwrap();
+    assert_eq!(response, "OK\n");
+    response.clear();
+    assert_eq!(reader.read_line(&mut response).unwrap(), 0);
+    drop(stream);
+    drop(reader);
+
+    let output = server.wait_for_exit();
+    assert!(output.status.success());
+    assert!(TcpStream::connect(tcp_address).is_err());
 }
 
 #[rstest]

@@ -9,8 +9,9 @@ use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+#[cfg(unix)]
 use std::thread;
-use tracing::{error, info};
+use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 #[path = "rustq-server/connection.rs"]
@@ -18,7 +19,7 @@ mod connection;
 #[path = "rustq-server/daemon.rs"]
 mod daemon;
 
-use connection::serve_connections;
+use connection::{ShutdownToken, serve_connections};
 use daemon::daemonize;
 const STARTUP_BANNER: &str = r"  ____            ___
  |  _ \ _   _ ___/ _ \ _   _  ___
@@ -69,6 +70,7 @@ fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
         config.logging().file().as_deref(),
     )?;
     let listener = TcpListener::bind(config.address()?)?;
+    listener.set_nonblocking(true)?;
     #[cfg(unix)]
     let _unixsocket = config
         .connection()
@@ -76,22 +78,34 @@ fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
         .as_ref()
         .map(|path| bind_unixsocket(path))
         .transpose()?;
+    #[cfg(unix)]
+    if let Some(unix_listener) = &_unixsocket {
+        unix_listener.set_nonblocking(true)?;
+    }
     if config.logging().file().is_none() {
         println!("{STARTUP_BANNER}");
         io::stdout().flush()?;
     }
     info!(address = %listener.local_addr()?, "rustq-server listening");
 
+    let shutdown = ShutdownToken::default();
+
     #[cfg(unix)]
-    if let Some(unix_listener) = _unixsocket {
-        thread::spawn(move || {
-            if let Err(error) = serve_connections(unix_listener.incoming()) {
-                error!(%error, "unix socket listener failed");
-            }
-        });
+    let unix_server = _unixsocket.map(|unix_listener| {
+        let unix_shutdown = shutdown.clone();
+        thread::spawn(move || serve_connections(unix_listener.incoming(), unix_shutdown))
+    });
+
+    let tcp_result = serve_connections(listener.incoming(), shutdown);
+
+    #[cfg(unix)]
+    if let Some(unix_server) = unix_server {
+        unix_server
+            .join()
+            .map_err(|_| io::Error::other("unix socket listener thread panicked"))??;
     }
 
-    serve_connections(listener.incoming())
+    tcp_result
 }
 
 #[cfg(unix)]
@@ -125,7 +139,7 @@ fn init_tracing(level: LogLevel, file_path: Option<&Path>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::connection::handle_client;
+    use super::connection::{ShutdownToken, handle_client};
     use super::{Args, LogLevel, init_tracing, run_server, serve_connections};
     use clap::Parser;
     use rstest::rstest;
@@ -143,7 +157,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            serve_connections(vec![Ok(stream)])
+            serve_connections(vec![Ok(stream)], ShutdownToken::default())
         });
         let mut client = TcpStream::connect(address).unwrap();
         client.write_all(b"PING\nNOPE\n").unwrap();
@@ -158,7 +172,7 @@ mod tests {
         assert!(server.join().unwrap().is_ok());
 
         let errors: Vec<io::Result<TcpStream>> = vec![Err(io::Error::other("accept failed"))];
-        assert!(serve_connections(errors).is_ok());
+        assert!(serve_connections(errors, ShutdownToken::default()).is_ok());
     }
 
     #[test]
@@ -167,7 +181,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            handle_client(stream)
+            handle_client(stream, ShutdownToken::default())
         });
 
         let mut client = TcpStream::connect(address).unwrap();

@@ -20,21 +20,44 @@ impl<'a> Request<'a> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Response(String);
+enum ResponseDirective {
+    Continue,
+    Shutdown,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Response {
+    value: String,
+    directive: ResponseDirective,
+}
 
 impl Response {
     pub(crate) fn simple(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self {
+            value: value.into(),
+            directive: ResponseDirective::Continue,
+        }
     }
 
     pub(crate) fn error(message: impl Into<String>) -> Self {
         Self::simple(format!("ERR {}", message.into()))
     }
+
+    pub(crate) fn shutdown(value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            directive: ResponseDirective::Shutdown,
+        }
+    }
+
+    pub fn requests_shutdown(&self) -> bool {
+        self.directive == ResponseDirective::Shutdown
+    }
 }
 
 impl Display for Response {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.value)
     }
 }
 
@@ -54,6 +77,16 @@ mod tests {
             Response::error("unknown request").to_string(),
             "ERR unknown request"
         );
+    }
+
+    #[test]
+    fn marks_only_shutdown_responses_for_server_shutdown() {
+        let normal = Response::simple("PONG");
+        let shutdown = Response::shutdown("OK");
+
+        assert!(!normal.requests_shutdown());
+        assert!(shutdown.requests_shutdown());
+        assert_eq!(shutdown.to_string(), "OK");
     }
 
     #[test]
