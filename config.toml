@@ -8,6 +8,10 @@ daemonize = false
 # Optional when daemonize is true; defaults to rustq-server.pid.
 # pid_file = "rustq-server.pid"
 
+[monitor]
+host = "127.0.0.1"
+port = 8080
+
 [logging]
 # Log levels: trace, debug, info, warn, and error.
 level = "info"

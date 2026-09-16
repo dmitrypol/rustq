@@ -10,6 +10,8 @@ use std::str::FromStr;
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 1234;
 pub const DEFAULT_MAXCLIENTS: u64 = 1000;
+pub const DEFAULT_MONITOR_HOST: &str = "127.0.0.1";
+pub const DEFAULT_MONITOR_PORT: u16 = 8080;
 const DEFAULT_PID_FILE: &str = "rustq-server.pid";
 
 #[derive(Debug, Deserialize, Getters, Setters, PartialEq, Eq)]
@@ -121,6 +123,32 @@ impl Default for DaemonConfig {
     }
 }
 
+#[derive(Debug, Deserialize, Getters, Setters, PartialEq, Eq)]
+#[serde(default)]
+pub struct MonitorConfig {
+    #[getset(get = "pub", set = "pub")]
+    host: String,
+    #[getset(get = "pub", set = "pub")]
+    port: u16,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            host: DEFAULT_MONITOR_HOST.to_owned(),
+            port: DEFAULT_MONITOR_PORT,
+        }
+    }
+}
+
+impl MonitorConfig {
+    pub fn address(&self) -> io::Result<SocketAddr> {
+        format!("{}:{}", self.host, self.port)
+            .parse()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+    }
+}
+
 #[derive(Debug, Deserialize, Getters, Setters)]
 #[serde(default)]
 pub struct Config {
@@ -128,6 +156,7 @@ pub struct Config {
     connection: ConnectionConfig,
     #[serde(flatten)]
     daemon: DaemonConfig,
+    monitor: MonitorConfig,
     #[getset(get = "pub")]
     logging: LoggingConfig,
 }
@@ -137,6 +166,7 @@ impl Default for Config {
         Self {
             connection: ConnectionConfig::default(),
             daemon: DaemonConfig::default(),
+            monitor: MonitorConfig::default(),
             logging: LoggingConfig::default(),
         }
     }
@@ -168,6 +198,14 @@ impl Config {
         &mut self.daemon
     }
 
+    pub fn monitor(&self) -> &MonitorConfig {
+        &self.monitor
+    }
+
+    pub fn monitor_mut(&mut self) -> &mut MonitorConfig {
+        &mut self.monitor
+    }
+
     pub fn logging_mut(&mut self) -> &mut LoggingConfig {
         &mut self.logging
     }
@@ -177,6 +215,7 @@ impl Config {
 mod tests {
     use super::{
         Config, ConnectionConfig, DEFAULT_MAXCLIENTS, DaemonConfig, LogLevel, LoggingConfig,
+        MonitorConfig,
     };
     use std::fs;
     use std::path::Path;
@@ -186,6 +225,8 @@ mod tests {
     fn default_config_uses_loopback_address() {
         let config = Config::default();
         assert_eq!(config.address().unwrap().to_string(), "127.0.0.1:1234");
+        assert_eq!(config.monitor().host(), "127.0.0.1");
+        assert_eq!(*config.monitor().port(), 8080);
         assert_eq!(*config.connection().maxclients(), 1000);
         assert!(!config.daemon().enabled());
         assert!(config.connection().unixsocket().is_none());
@@ -198,12 +239,14 @@ mod tests {
         let file = NamedTempFile::new().unwrap();
         fs::write(
             file.path(),
-            "host = \"0.0.0.0\"\nport = 4321\nunixsocket = \"/tmp/rustq.sock\"\nmaxclients = 42\ndaemonize = true\npid_file = \"custom.pid\"\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
+            "host = \"0.0.0.0\"\nport = 4321\nunixsocket = \"/tmp/rustq.sock\"\nmaxclients = 42\ndaemonize = true\npid_file = \"custom.pid\"\n[monitor]\nhost = \"127.0.0.1\"\nport = 9090\n[logging]\nlevel = \"debug\"\nfile = \"custom.log\"\n",
         )
         .unwrap();
         let config = Config::load(file.path()).unwrap();
         assert_eq!(config.address().unwrap().to_string(), "0.0.0.0:4321");
         assert_eq!(*config.connection().maxclients(), 42);
+        assert_eq!(config.monitor().host(), "127.0.0.1");
+        assert_eq!(*config.monitor().port(), 9090);
         assert!(config.daemon().enabled());
         assert_eq!(
             config.connection().unixsocket().as_deref(),
@@ -239,6 +282,7 @@ mod tests {
                 unixsocket: None,
             },
             daemon: DaemonConfig::default(),
+            monitor: MonitorConfig::default(),
             logging: LoggingConfig::default(),
         };
         assert!(invalid.address().is_err());

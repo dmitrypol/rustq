@@ -33,8 +33,13 @@ impl TestServer {
     pub(crate) fn start() -> (Self, TcpStream) {
         let workspace = tempfile::tempdir().unwrap();
         let port = unused_port();
+        let monitor_port = unused_port();
         let config = workspace.path().join("config.toml");
-        std::fs::write(&config, format!("host = \"127.0.0.1\"\nport = {port}\n")).unwrap();
+        std::fs::write(
+            &config,
+            format!("host = \"127.0.0.1\"\nport = {port}\n[monitor]\nport = {monitor_port}\n"),
+        )
+        .unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_rustq-server"))
             .args(["--config", config.to_str().unwrap()])
             .stdout(Stdio::null())

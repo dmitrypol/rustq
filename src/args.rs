@@ -40,10 +40,20 @@ pub struct DaemonArgs {
     pub pid_file: Option<PathBuf>,
 }
 
+#[derive(Args, Debug, Default, PartialEq, Eq)]
+pub struct MonitorArgs {
+    #[arg(long = "monitor-host")]
+    pub monitor_host: Option<String>,
+
+    #[arg(long = "monitor-port")]
+    pub monitor_port: Option<u16>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ServerOverrides {
     pub connection: ConnectionArgs,
     pub maxclients: Option<u64>,
+    pub monitor: MonitorArgs,
     pub logging: LoggingArgs,
     pub daemon: DaemonArgs,
 }
@@ -55,6 +65,12 @@ impl ServerOverrides {
         self.connection.apply_to(config.connection_mut());
         if let Some(maxclients) = self.maxclients {
             config.connection_mut().set_maxclients(maxclients);
+        }
+        if let Some(host) = &self.monitor.monitor_host {
+            config.monitor_mut().set_host(host.clone());
+        }
+        if let Some(port) = self.monitor.monitor_port {
+            config.monitor_mut().set_port(port);
         }
         if let Some(level) = self.logging.level {
             config.logging_mut().set_level(level);
@@ -75,7 +91,7 @@ impl ServerOverrides {
 mod tests {
     use clap::Parser;
 
-    use super::{ConnectionArgs, DaemonArgs, LoggingArgs, ServerOverrides};
+    use super::{ConnectionArgs, DaemonArgs, LoggingArgs, MonitorArgs, ServerOverrides};
     use crate::{Config, ConnectionConfig, LogLevel};
 
     #[derive(Parser)]
@@ -97,6 +113,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_monitor_options() {
+        #[derive(clap::Parser)]
+        struct TestMonitorArgs {
+            #[command(flatten)]
+            monitor: MonitorArgs,
+        }
+
+        let args = TestMonitorArgs::parse_from([
+            "test",
+            "--monitor-host",
+            "0.0.0.0",
+            "--monitor-port",
+            "9090",
+        ]);
+
+        assert_eq!(args.monitor.monitor_host.as_deref(), Some("0.0.0.0"));
+        assert_eq!(args.monitor.monitor_port, Some(9090));
+    }
+
+    #[test]
     fn applies_only_supplied_connection_overrides() {
         let args = ConnectionArgs {
             port: Some(4321),
@@ -115,6 +151,7 @@ mod tests {
         let overrides = ServerOverrides {
             connection: ConnectionArgs::default(),
             maxclients: Some(42),
+            monitor: MonitorArgs::default(),
             logging: LoggingArgs::default(),
             daemon: DaemonArgs::default(),
         };
@@ -133,6 +170,10 @@ mod tests {
                 unixsocket: None,
             },
             maxclients: None,
+            monitor: MonitorArgs {
+                monitor_host: Some("0.0.0.0".to_owned()),
+                monitor_port: Some(9090),
+            },
             logging: LoggingArgs {
                 level: Some(LogLevel::Debug),
                 file: Some("server.log".into()),
@@ -147,6 +188,8 @@ mod tests {
         overrides.apply_to(&mut config);
 
         assert_eq!(config.address().unwrap().to_string(), "127.0.0.1:4321");
+        assert_eq!(config.monitor().host(), "0.0.0.0");
+        assert_eq!(*config.monitor().port(), 9090);
         assert_eq!(*config.logging().level(), LogLevel::Debug);
         assert_eq!(
             config.logging().file().as_deref(),

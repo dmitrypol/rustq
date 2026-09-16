@@ -1,7 +1,7 @@
 use clap::Parser;
 use rustq::{
     Config, LogLevel,
-    args::{ConnectionArgs, DaemonArgs, LoggingArgs, ServerOverrides},
+    args::{ConnectionArgs, DaemonArgs, LoggingArgs, MonitorArgs, ServerOverrides},
 };
 use std::fs::File;
 use std::io::{self, Write};
@@ -9,7 +9,6 @@ use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::Path;
-#[cfg(unix)]
 use std::thread;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -18,6 +17,8 @@ use tracing_subscriber::EnvFilter;
 mod connection;
 #[path = "rustq-server/daemon.rs"]
 mod daemon;
+#[path = "rustq-server/monitor.rs"]
+mod monitor;
 
 use connection::{ConnectionLimiter, ShutdownToken, serve_connections_with_limit};
 use daemon::daemonize;
@@ -42,6 +43,9 @@ struct Args {
     #[command(flatten)]
     daemon: DaemonArgs,
 
+    #[command(flatten)]
+    monitor: MonitorArgs,
+
     #[arg(long = "maxclients", value_name = "N")]
     maxclients: Option<u64>,
 }
@@ -53,12 +57,14 @@ fn main() -> io::Result<()> {
         logging,
         daemon,
         maxclients,
+        monitor,
     } = Args::parse();
     run_server(
         &config_path,
         ServerOverrides {
             connection,
             maxclients,
+            monitor,
             logging,
             daemon,
         },
@@ -76,6 +82,8 @@ fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
     )?;
     let listener = TcpListener::bind(config.address()?)?;
     listener.set_nonblocking(true)?;
+    let monitor_listener = TcpListener::bind(config.monitor().address()?)?;
+    monitor_listener.set_nonblocking(true)?;
     #[cfg(unix)]
     let _unixsocket = config
         .connection()
@@ -95,6 +103,9 @@ fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
 
     let shutdown = ShutdownToken::default();
     let limiter = ConnectionLimiter::new(*config.connection().maxclients());
+    let monitor_shutdown = shutdown.clone();
+    let monitor_server =
+        thread::spawn(move || monitor::serve_monitor(monitor_listener, monitor_shutdown));
 
     #[cfg(unix)]
     let unix_server = _unixsocket.map(|unix_listener| {
@@ -106,6 +117,10 @@ fn run_server(config_path: &str, overrides: ServerOverrides) -> io::Result<()> {
     });
 
     let tcp_result = serve_connections_with_limit(listener.incoming(), shutdown, limiter);
+
+    monitor_server
+        .join()
+        .map_err(|_| io::Error::other("monitor listener thread panicked"))??;
 
     #[cfg(unix)]
     if let Some(unix_server) = unix_server {
@@ -152,7 +167,7 @@ mod tests {
     use super::{Args, LogLevel, init_tracing, run_server};
     use clap::Parser;
     use rstest::rstest;
-    use rustq::args::{ConnectionArgs, DaemonArgs, LoggingArgs, ServerOverrides};
+    use rustq::args::{ConnectionArgs, DaemonArgs, LoggingArgs, MonitorArgs, ServerOverrides};
     use std::fs;
     use std::io::{self, BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
@@ -226,6 +241,7 @@ mod tests {
                     unixsocket: None,
                 },
                 maxclients: None,
+                monitor: MonitorArgs::default(),
                 logging: LoggingArgs {
                     level: Some(LogLevel::Debug),
                     file: None,
@@ -247,6 +263,7 @@ mod tests {
                     unixsocket: None,
                 },
                 maxclients: None,
+                monitor: MonitorArgs::default(),
                 logging: LoggingArgs::default(),
                 daemon: DaemonArgs::default(),
             }
@@ -257,6 +274,7 @@ mod tests {
                 config_path: "config.toml".to_owned(),
                 connection: ConnectionArgs::default(),
                 maxclients: None,
+                monitor: MonitorArgs::default(),
                 logging: LoggingArgs::default(),
                 daemon: DaemonArgs::default(),
             }
@@ -354,6 +372,7 @@ mod tests {
                     unixsocket: None,
                 },
                 maxclients: None,
+                monitor: MonitorArgs::default(),
                 logging: LoggingArgs {
                     level: Some(LogLevel::Info),
                     file: None,
